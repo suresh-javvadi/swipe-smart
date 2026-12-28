@@ -1,0 +1,655 @@
+# SwipeSmart
+
+## Goal
+A portfolio web app that tells me which credit card to use for a purchase, and tracks caps and offer uses.
+
+## Keeping context
+At the end of each session, update "Progress" and record any new decision in this file. Never put passwords, keys or card details here.
+
+## Progress
+- Done: features and stack finalised
+- Done (27 Dec 2026): Step 1 built and verified --
+  - npm workspaces monorepo: `web`, `api`, `packages/rules-engine`
+  - NestJS API boots and reaches PostgreSQL (`GET /health` -> `{"status":"ok","db":"connected"}`)
+  - React/Vite/Redux Toolkit web app builds, PWA manifest + service worker generate
+  - Prisma 7.10.1 pinned, `prisma-client` generator, `@prisma/adapter-pg` driver adapter,
+    `DATABASE_URL`/adapter wiring lives in `api/prisma.config.ts` (no `url` in `schema.prisma`)
+  - Approved 15-model schema migrated to real PostgreSQL 18, including the hand-added
+    `RewardAccrual` CHECK constraint (Prisma 7 has no `@@check` in `schema.prisma`)
+  - Seed data loaded for SBI SimplyCLICK, HDFC MoneyBack+, Axis My Zone (3 CardProduct,
+    15 Category, 16 Merchant, 2 CapGroup, 36 RewardRule, 2 Offer, 3 PointValue rows);
+    `api/prisma/seed.ts` wipes-and-reloads the catalogue only, never user data
+  - `packages/rules-engine`: 46 passing Jest tests covering credit calculations, split
+    payments, reward caps (incl. exclusions and cap-straddling), refunds, and offers
+  - NestJS pinned to 11.2.15 (CommonJS) -- 12.x ships ESM-only and breaks Jest/ts-jest
+    interop; discovered this empirically, not from docs
+- Done (27 Dec 2026): full read-only Phase 1 audit, then remediation of every confirmed
+  bug it found, each change tested and verified against real PostgreSQL before being
+  called done --
+  - **A1 (date normalization)**: a native JS `Date` (what Prisma always returns for a
+    `@db.Date` column) silently broke date comparisons in the rules engine instead of
+    throwing, because `Date < "YYYY-MM-DD"` compares a timestamp against `NaN` and any
+    comparison with `NaN` is `false` -- confirmed to make expired rules look valid and
+    real charges vanish from `calculateOutstanding`. Fixed by adding
+    `packages/rules-engine/src/dates.ts` (`toIsoDate()` to convert a Prisma `Date` at the
+    boundary, `assertIsoDate()` to fail loudly otherwise) and wiring `assertIsoDate` into
+    every date-sensitive entry point: `ruleMatches`/`periodStart` (`caps.ts`),
+    `isOfferValidOn`/`periodKey` (`offers.ts`), `calculateOutstanding` (`limit.ts`). No
+    NestJS service passes real data across this boundary yet (Phase 1 feature modules
+    aren't built), so there is no live call site to point to today -- the obligation is
+    on whichever service reads a Purchase/Card/RewardRule/Offer date from Prisma next to
+    call `toIsoDate()` first, every time.
+  - **A2 (seed safety)**: `api/prisma/seed.ts` used to wipe every catalogue table with
+    plain `deleteMany()` calls and recreate with `create()` -- not atomic, and would fail
+    outright (partial, broken catalogue) the first time it's rerun after a real
+    `Card.productId` references a `CardProduct`, since that FK is `onDelete: Restrict`.
+    Rewritten to upsert every row (natural `@@unique` keys where the schema has one;
+    deterministic human-readable `id` strings for `RewardRule`/`Offer`, which have none)
+    inside one `prisma.$transaction`. Verified in a throwaway database (never against
+    `swipesmart`): ran from scratch, reran, inserted a fake Card referencing a seeded
+    CardProduct and reran again -- catalogue row counts and the fake Card were both
+    unchanged every time. Separately proved, with a deliberate mid-transaction failure in
+    a disposable script, that a real write earlier in the same `$transaction` is actually
+    rolled back by this project's Prisma 7 + `@prisma/adapter-pg` stack, not merely
+    assumed.
+  - **A3 (offer selection)**: `bestCard.ts` picked the *first* offer matching the
+    merchant regardless of whether it was eligible, so an expired or exhausted offer
+    could hide a real one. Fixed to evaluate every offer for the merchant, keep only the
+    eligible ones, and pick the largest discount. Covered by new tests: expired-then-
+    eligible, several-eligible, and exhausted-then-eligible.
+  - **A4 (reward rule validation)**: added `validateRuleSet()`
+    (`packages/rules-engine/src/validateRuleSet.ts`), a pure function that flags two
+    EARN rules on the same card product only when they share a priority *and* their
+    validity windows overlap *and* their channel/merchant/category conditions could
+    both match one real purchase -- rules that merely share a priority but can never
+    both match (different merchants, non-overlapping dates, opposite channels) are not
+    flagged. `seed.ts` now calls it before committing and aborts (rolling back) if it
+    finds anything; the current seed data passes with zero overlaps.
+  - `packages/rules-engine` grew from 46 to 79 passing Jest tests (33 new: date-object
+    rejection across all four modules, offer-selection, `validateRuleSet`).
+  - Removed the hardcoded `POSTGRES_PASSWORD: localdev` from the committed
+    `docker-compose.yml`; it now reads `${POSTGRES_PASSWORD}` from a root `.env`
+    (gitignored; `.env.example` committed). The already-running `swipesmart-db`
+    container keeps its original password until it is next recreated -- this was a
+    config-source fix only, nothing was restarted.
+  - `npm audit`: 25 vulnerabilities (21 moderate, 4 high), all in build/test tooling, not
+    the deployed app's runtime path (Jest, Babel's test-coverage glob matching,
+    `@nestjs/cli` schematics, `vite-plugin-pwa`'s Workbox glob matching, Prisma's CLI
+    config validator, and a MySQL driver Prisma pulls in for multi-engine support that
+    this project never uses since it's on PostgreSQL). Checked every fix path: every
+    single one requires either `npm audit fix --force` (a major, breaking bump of
+    `@nestjs/cli` or `vite-plugin-pwa`) or `prisma@8.0.1`. Both are explicitly off-limits
+    right now, so **no dependency was changed**; this needs a deliberate, separately-
+    approved major-version upgrade later, not a routine fix.
+- Known limitations, carried forward to the next relevant work (not fixed now --
+  no code changes were made for these; see audit report for full detail):
+  - No index on `Purchase.merchantId` or `Transaction.cardId` alone (only the composite
+    `[cardId, createdAt]`); fine at today's data volumes, worth adding when the
+    transactions feature module's real query patterns are known.
+  - No DB-level CHECK constraints for `amountPaise`/`totalAmountPaise`/`creditLimitPaise`
+    non-negativity; relying on service-layer validation once those endpoints exist.
+  - `main.ts`'s `ValidationPipe` has no `forbidNonWhitelisted`, and `enableCors()` is
+    wide open with no options -- deliberately left as-is; tighten both **when building
+    the first real write endpoints**, not before (nothing to misuse yet).
+  - No endpoints exist yet, so there's no user-ownership check to audit today -- but
+    every future query that reads or writes Card/Purchase/Transaction/etc. **must**
+    filter by the authenticated user's own cards; do not add a query that trusts a
+    client-supplied id without that check.
+  - HDFC MoneyBack+'s cap-scope assumption (2,500-point cap applies only to the 20X
+    merchant bonus, not the uncapped 2X base rate) is **unverified** -- not stated
+    explicitly in the source review-site notes and not confirmed against HDFC's own
+    page. Treat it as a guess encoded in the seed data, not a confirmed bank benefit,
+    until checked.
+- Done (27 Dec 2026): **Cards Management** (first Phase 1 feature module) --
+  - Backend: `api/src/cards/` (controller, service, create/update DTOs), full CRUD except
+    user-ownership is enforced in the WHERE clause of every query/mutation itself, not a
+    separate check. Create/list/update/archive; hard delete is also exposed and blocked
+    (409, not a raw DB error) when the card has transaction or payment history, per
+    CLAUDE.md's "use archivedAt instead" rule. Available credit/outstanding/utilisation
+    are computed on every read via `packages/rules-engine`'s `limit.ts` functions from
+    this card's real Transaction/CardPayment/Refund rows (there are none yet -- no
+    Purchases module exists -- so today every card simply shows its opening balance
+    until that module lands); every Prisma `Date` is converted with `toIsoDate()` first.
+  - **No login yet, but ownership had to be real**: added `CurrentUserService`
+    (`api/src/users/`), a single-user stand-in that lazily creates/reuses one `User` row
+    (`owner@swipesmart.local`) and is injected everywhere a real auth-derived user id
+    would be. Every future module should use it the same way; when "Login (last)" is
+    built, only this one service's body changes.
+  - `main.ts`: added `app.setGlobalPrefix('api')` (so every route is `/api/...`, matching
+    the frontend's existing Vite proxy) -- **`GET /health` is now `GET /api/health`**.
+    Also tightened `ValidationPipe` (`forbidNonWhitelisted: true`) and scoped CORS to the
+    Vite dev origin, both explicitly deferred from the Phase 1 audit until "the first
+    real write endpoints" existed -- they now do.
+  - Fixed `api/prisma.config.ts`'s real (not cosmetic) type error: Prisma 7.10.1's actual
+    `PrismaConfig` type has no `migrate` field at all, so the driver-adapter hook that
+    used to live there was dead config the CLI silently ignored. Removed; verified
+    `prisma migrate status` reports identically before and after.
+  - Frontend: `web/src/features/cards/` -- listing screen, create/edit form (one
+    component, reused for both), archive button, loading/empty/validation/server-error
+    states, RTK Query (`cardsApi.ts`) wired into the store. Driven live with Playwright
+    (not just loaded): empty state, a validation error, create, edit, archive, and the
+    "show archived" toggle all work, zero console errors. Money is entered/shown in
+    rupees and converted to/from integer paise at the form boundary only.
+  - 21 new NestJS tests (`cards.service.spec.ts`, `cards.controller.spec.ts`), all
+    mocked (no e2e/real-DB test suite exists yet). Verified live against the real dev
+    database by hand (curl + Playwright) instead: create, list, update, productId
+    linked to a real seeded CardProduct, productId rejected when invalid, archive,
+    re-archive conflict, archived-filter toggle, hard delete, delete blocked by history,
+    unknown-id ownership path -- all behaved as expected, then cleaned up (no test data
+    left in the real `swipesmart` database).
+  - Known gaps, not fixed now: no auth guard exists (`CurrentUserService` is the only
+    gate); `withFinancials` does one query per card (N+1), fine at Phase 1's scale;
+    there's no UI for linking a card to a catalogue `CardProduct` (the backend supports
+    `productId`, verified via curl, but the task's frontend field list didn't ask for
+    it); no UI for hard delete (API supports it; only archive is exposed).
+- Done (27 Dec 2026): **Purchases, Transactions and Best-Card Recommendations** (second
+  Phase 1 feature module) --
+  - Backend: `api/src/transactions/` -- a new shared, **no-controller** `TransactionsService`
+    (per CLAUDE.md's "no isolated transaction-leg deletion": there is deliberately no
+    route that can touch a Transaction on its own). It is the one place that turns a
+    card's real Transaction/CardPayment/Refund/RewardRule/CapGroup/Offer rows into
+    `@swipe-smart/rules-engine` inputs, converting every Prisma `Date` with `toIsoDate()`
+    at the boundary. `CardsModule` was refactored to call it too (`withFinancials` no
+    longer inlines its own Prisma queries), verified to leave all 21 existing Cards tests
+    passing unchanged.
+  - Backend: `api/src/purchases/` -- full CRUD (create/list/get/edit/delete) plus a
+    read-only `POST /purchases/recommend` that never writes anything. Every card in a
+    purchase's legs must belong to the current user (ownership checked in the query
+    itself, same pattern as Cards); `sum(legs.amountPaise) === totalAmountPaise` is
+    enforced before any write; a card may not appear twice in one purchase's legs (a
+    deliberate Phase 1 simplification -- avoids needing within-purchase sequential
+    cap-usage math for two legs on the same card); available credit is checked per leg
+    before the purchase is accepted; an edit replaces the whole leg set (delete + recreate
+    inside one `$transaction`), never patches a leg in place, per CLAUDE.md. Editing or
+    deleting a purchase is blocked with 409 if any of its legs already has a refund
+    recorded (no Refunds module exists yet, so this only protects against a future one's
+    history). All reward/cap/offer math is keyed by `Purchase.date`, never by when the
+    row was written, via the shared `TransactionsService`.
+  - `POST /purchases/recommend` runs the exact same `TransactionsService.buildCardEvaluationInput`
+    together with `@swipe-smart/rules-engine`'s `evaluateCard`/`rankCards`/`suggestSplit` that the real
+    `create()`/`update()` write path uses, so a recommendation a user sees is guaranteed to
+    match what actually gets recorded if they act on it. Only *actually eligible* offers
+    ever contribute to a recommendation's discount (an expired or exhausted one scores 0),
+    and a card that can't afford the purchase is ranked last with a "skipped" reason instead
+    of silently hidden.
+  - Added `api/src/catalogue/` (`GET /categories`, `GET /merchants`), a thin read-only
+    listing over the existing approved Category/Merchant tables -- no new model, added
+    only because the frontend's "merchant and category selection" requirement is
+    otherwise impossible without exposing their names.
+  - Known, accepted limitations (documented, not fixed): a RewardRule whose `rewardType`
+    is `CASHBACK` is matched by `selectRule` but then skipped (no RewardAccrual row) --
+    the engine only computes POINTS so far, and no seeded rule uses CASHBACK, so this
+    can't surface today. `TransactionsService`'s read queries inside the write
+    transaction's reward-computation step use the plain `PrismaService`, not the `tx`
+    client passed into `$transaction` -- correct for this single-process, no-concurrency
+    app and doesn't affect the atomicity of the writes themselves (which do go through
+    `tx`), but would need fixing before this app ever ran with real concurrent writers.
+  - 23 new `PurchasesService` tests (ownership, split payments, date handling, invalid
+    allocations -- sum mismatch, duplicate card, over-credit, unowned/unknown card --
+    refunds compatibility, and recommendation ranking/estimated-value/split-suggestion
+    calculations) and 15 new `TransactionsService` tests (date conversion, excludePurchaseId
+    filtering, the no-catalogue-link short-circuit, past-spend window math). All 60 api
+    tests and all 79 rules-engine tests pass; both `api` and `web` build clean.
+  - Frontend: `web/src/features/purchases/` -- purchase entry screen with merchant
+    (auto-fills its default category) and category selects, one-or-many card selection
+    with per-card split amount inputs, a "Show best-card recommendations" step that calls
+    `/purchases/recommend` and shows each card's reason/points/discount/estimated value
+    with a one-click "Use this card" or "Apply this split" shortcut, purchase history
+    with edit/delete, loading/empty/validation/server-error states. `purchasesApi.ts`
+    (RTK Query) invalidates the `Card` tag too on any write, so the Cards list's
+    outstanding/available-credit figures refresh automatically. Driven live with
+    Playwright against two real seeded-product cards (SBI SimplyCLICK, Axis My Zone):
+    empty state, validation, a single-card purchase (verified 80 pts earned), a split
+    payment across both cards, a rejected mismatched split, an edit, and deletes -- zero
+    console errors, Cards' outstanding figures confirmed to update live throughout.
+  - **Bug found and fixed during that Playwright run**: a stale validation message (e.g.
+    "Pick a category.") stayed on screen even after the field was corrected, because
+    errors were only cleared by a fully successful submit, not as fields changed. Fixed
+    by deriving all field errors fresh from current state on every render (shown only
+    once the user has attempted a submit or a recommendation fetch) instead of storing
+    stale error strings in state.
+  - Live-verified by hand against the real dev database (curl): single-card purchase
+    with correct point math (10x Swiggy on SBI), a split payment across two cards with
+    correct per-card point math, sum-mismatch/duplicate-card/unowned-card/over-credit
+    rejections, an offer redemption with correct discount and monthly-use exhaustion
+    (2/2 then rejected), `/recommend`'s ranking (an eligible offer correctly outranking a
+    bare point rate) and split-suggestion when no single card affords the purchase, edit
+    and delete -- then all test data was removed, confirmed back to a clean baseline
+    (catalogue row counts unchanged, one stand-in `User` row, zero Cards/Purchases).
+  - Known gaps, not built now: no manual offer-selection UI (the backend's `offerId`
+    field is fully implemented and curl-verified, but the purchase form doesn't expose a
+    picker for it yet -- same precedent as Cards Management's deferred `productId`-linking
+    UI); refunds compatibility is only unit-tested (no Refunds module/endpoint exists yet
+    to create a real one against, so the 409 guard couldn't be exercised live); no
+    automated e2e/real-DB test suite -- all 83 new tests are mocked, matching this
+    project's existing pattern.
+- Done (27 Dec 2026): **financial-correctness review** of the Purchases/Transactions
+  module before starting the next feature -- concurrency safety, cashback handling, and
+  a refund-lifecycle design (schema review + written decisions, no Refunds module built
+  yet) --
+  - **Concurrency**: `TransactionsService`'s read methods (`getCardActivity`,
+    `computeAvailableCredit`, `computeCardFinancials`, `buildCardEvaluationInput`,
+    `latestPointValuePaise`, `purchaseHasRefunds`) now all take an optional trailing
+    `client: PrismaService | Prisma.TransactionClient` (default `this.prisma`) so a
+    caller can pass the open `tx` from its own `$transaction`, making every financial
+    read consistent with the write it guards -- previously these always used the plain
+    client even from inside a write transaction. `PurchasesService.create`/`update`/
+    `remove` now run their entire validate-then-write sequence inside one
+    `prisma.$transaction`, after taking real PostgreSQL row locks via three new
+    `TransactionsService` methods, `lockCards`/`lockOffer`/`lockPurchase` (`SELECT ...
+    FOR UPDATE`), in a **fixed global order -- Purchase (if any), then Cards (sorted
+    ascending by id, one statement), then Offer (if any)** -- chosen so two concurrent
+    requests can never lock in conflicting order and deadlock. **Chose pessimistic row
+    locking over Serializable-isolation-with-retry**: row locks give deterministic,
+    per-Card/per-Offer/per-Purchase blocking without the abort-and-retry complexity
+    Serializable would add, and they compose simply with the "replace the whole leg set"
+    edit model already in place. A `SET LOCAL lock_timeout = '5s'` plus a
+    `$transaction({ timeout: 10_000, maxWait: 5_000 })` bounds how long a losing request
+    waits; a timeout (Postgres `55P03`, surfaced by Prisma as `P2010`) is translated to a
+    409 "please retry" instead of hanging or crashing with a raw DB error.
+  - **Verified against real PostgreSQL, not just mocks** (the task explicitly required
+    this): created a throwaway `swipesmart_concurrency_test` database on the same
+    `swipesmart-db` container (never `swipesmart` itself; see "Local dev environment"
+    below for how to recreate it) and added `api/src/purchases/purchases.concurrency.spec.ts`
+    (run via `npm run test:concurrency`, excluded from the default `npm test` by
+    `jest.config.cjs`'s `testPathIgnorePatterns` since it needs a real reachable DB) --
+    two tests, each opening **two independent `PrismaClient` connections** (simulating
+    two separate processes, not two calls in one event loop) and firing genuinely
+    concurrent `PurchasesService.create()` calls via `Promise.allSettled`: (1) two
+    purchases racing to each charge 70,000 paise to the same card with only a 100,000
+    paise limit -- confirmed exactly one succeeds, the DB's final charged total never
+    exceeds the limit, and the loser leaves zero Purchase/Transaction rows; (2) two
+    purchases racing to redeem the same `usesPerMonth: 1` offer -- confirmed exactly one
+    redemption row ever gets written, never two, and the loser again leaves no partial
+    Purchase row. **Proved these tests actually catch the bug** (not passing vacuously):
+    temporarily ran a disposable copy with `lockCards`/`lockOffer` stubbed to no-ops
+    (deleted immediately after) and confirmed the overspend reproduces exactly as
+    expected (140,000 paise charged against a 100,000 paise limit) -- then confirmed the
+    real (locked) test passes twice in a row and leaves the throwaway database at zero
+    rows afterward both times.
+  - **Cashback**: was previously silently skipped (`writeLegsAndRewards` had `if
+    (rule.rewardType !== 'POINTS') continue;`). Implemented properly, since the schema
+    already fully supports it (`RewardRule.cashbackBps`, `RewardType.CASHBACK`,
+    `RewardAccrual.cashbackPaise`, and its POINTS-xor-CASHBACK CHECK constraint were all
+    already in place, just unused) -- rejecting it was not necessary.
+    `packages/rules-engine`'s `computeEarning()` now branches on `rewardType`: cashback
+    is `Math.floor(amountPaise * cashbackBps / 10000)` (integer paise, flat percentage,
+    independent of `points`/`perAmountPaise`/`afterCapPoints`, which are POINTS-only
+    concepts), capped at `min(fullCashback, capRemainingBefore)` when a cap applies.
+    **Modeling limitation, not a bug**: a capped cashback rule has no "after-cap rate" --
+    unlike POINTS' `afterCapPoints`, the schema has no equivalent field for cashback, so
+    a capped cashback rule simply earns nothing once its cap is reached, every time,
+    until the Refunds/caps UI work gives this a real second look. Also fixed a related,
+    previously-unnoticed gap while touching this code: `CapGroup.unit` (`POINTS` |
+    `PAISE`) existed in the schema but was silently dropped by the rules engine's
+    `CapGroupInput` type and `buildCardEvaluationInput`'s mapping, so `capUsed()` always
+    summed `pointsEarned` even for a paise-denominated cap -- now `capUsed()` sums
+    `cashbackPaise` when `capGroup.unit === 'PAISE'`. `CardRecommendation`/`evaluateCard`/
+    `rankCards` all now carry and value `cashbackPaise` too (already in paise, no
+    point-value conversion, unlike `pointsEarned`).
+  - `packages/rules-engine` grew from 79 to 87 passing Jest tests (8 new: cashback
+    rounding/capping/zero-after-cap-exhaustion, a PAISE-unit `capUsed`, a cashback
+    `evaluateCard`, a cashback-outranks-points `rankCards`). `api` grew from 60 to 68
+    passing mocked tests (8 new: `lockCards`/`lockOffer`/`lockPurchase` unit tests, and
+    assertions that `create`/`update`/`remove` actually call them in the documented
+    fixed order) plus the 2 new real-database concurrency tests above (not part of that
+    68). All green; both `api` and `web` builds clean.
+  - **Refund lifecycle: reviewed and designed, deliberately NOT implemented yet** (the
+    task asked for a design, not a Refunds module) --
+    - Schema today: `Refund` (`transactionId`, `amountPaise`, `date`) links to one
+      Transaction leg, never the whole Purchase, matching the existing "link a refund to
+      its transaction" rule; nothing stops several `Refund` rows against the same leg
+      (intended -- a leg can be returned in parts). **"Full" vs "partial" is not a
+      stored flag anywhere**; it's derived as `sum(refunds for a transaction) ==
+      transaction.amountPaise`. A future `RefundsService` must reject an over-refund
+      (`sum(existing refunds) + new amount > transaction.amountPaise`) before insert --
+      the schema itself does not prevent it.
+    - **Available credit**: already correct and already tested --
+      `calculateOutstanding()` (`limit.ts`) already subtracts refunds, dated by
+      `Refund.date` (not the original purchase's date), giving back exactly
+      `amountPaise` of available credit the moment a refund is recorded. No change
+      needed here; confirmed by rereading the existing, already-passing tests.
+    - **Historical reward accruals / reward reversal -- the real design gap**:
+      `RewardAccrual` is a frozen, 1:1-per-Transaction snapshot, deliberately never
+      rewritten when a `RewardRule` later changes -- but a refund is a different kind of
+      event, not a rule edit, and the schema has no field to record a reversal without
+      literally overwriting that frozen value, which would destroy the "what did this
+      card actually earn at purchase time" record the table exists to preserve.
+      **Decision**: follow the pattern `OfferRedemption.reversedAt` already uses --
+      a future migration should add `reversedPointsEarned Int? @default(0)` and
+      `reversedCashbackPaise Int? @default(0)` to `RewardAccrual`, written only by the
+      Refunds module; `pointsEarned`/`cashbackPaise` themselves are never touched. Every
+      live reward-cap/value calculation (`capUsed()` in `caps.ts`, and anything that sums
+      `AccrualRecord`s) must then use `pointsEarned - reversedPointsEarned` (or the
+      cashback equivalent) -- flagged here so this isn't missed when `caps.ts` is next
+      touched for the Refunds module.
+      - **Reversal amount -- UNVERIFIED, no bank source checked**: proportional to the
+        refunded fraction of the leg, `floor(originalPointsEarned * refundAmountPaise /
+        transaction.amountPaise)` (same floor-rounding direction used everywhere else in
+        the engine). A full refund of a leg is just this at fraction 1 -- no special
+        case needed. Real banks' actual reversal rounding/thresholds are not confirmed;
+        same caveat class as the existing HDFC cap-scope note above -- treat as a
+        default to revisit, not a confirmed bank rule.
+    - **Offer-redemption reversal**: `OfferRedemption.reversedAt` already exists, unused.
+      **Decision**: set it only when every leg of the Purchase is fully refunded (the
+      whole purchase, not just one leg) -- `usesThisMonth()` in `offers.ts` already
+      excludes reversed redemptions from the monthly count, so no engine change is
+      needed there, only the future Refunds module's write path.
+      **UNVERIFIED assumption**: a *partial* refund never reverses the redemption, even
+      if the post-refund order value would now fall under the offer's `minSpendPaise` --
+      the discount was granted against the order value at purchase time, and no source
+      confirms whether real banks claw it back on a later partial return; the
+      conservative "don't reverse on partial" choice was made to avoid inventing an
+      unverified clawback rule.
+    - **Purchase edit/delete restriction after a refund -- reviewed, kept as-is, now with
+      the reasoning written down** (it already existed, just not explained): editing
+      replaces the entire leg set (delete-then-recreate, per the "never patch one leg at
+      a time" rule), and `Transaction -> Refund` is `onDelete: Cascade` -- so any edit or
+      delete that touches a refunded leg would silently destroy that Refund's financial
+      history. Blocking edit/delete whenever a Purchase has *any* refund, partial or
+      full, on *any* one of its legs is therefore not a conservative placeholder; it is
+      the only policy compatible with the already-approved "replace the whole leg set"
+      and "no isolated leg deletion" rules. Loosening it to edit just the unaffected legs
+      would mean abandoning one of those two rules -- not done here.
+    - Cancelled orders (Phase 1's "refunds and cancelled orders give back limit, cap and
+      offer use") are intended to be modeled identically to a refund -- a cancellation is
+      just a same-day, 100%-of-amount `Refund` against every leg of the purchase, no
+      separate entity needed.
+  - No production data was touched; no commit or push was made; nothing in this review
+    silently changed an existing reward or credit number -- cashback is new output, not
+    a changed one (no seeded rule uses CASHBACK), and the `CapGroup.unit` fix only
+    matters once a CASHBACK rule with a PAISE cap exists, which none do yet.
+- Done (27 Dec 2026): **Cashback cap modeling, Refunds, and Card Payments** (third Phase 1
+  feature module, plus the cashback-cap design the financial-correctness review called
+  for) --
+  - **Part 1 -- cashback cap modeling, implemented before any refund code**: added
+    `RewardRule.afterCapBps` (migration `20261227172054_...`, `Int @default(0)`, NOT
+    NULL) -- CASHBACK's equivalent of `afterCapPoints`. Default 0 keeps this project's
+    original behavior (nothing earned after the cap) as an explicit, per-rule choice
+    rather than a hardcoded assumption, since banks are not assumed to share one cap
+    interpretation. `computeEarning()` (`caps.ts`) now splits a cap-straddling CASHBACK
+    leg exactly like it already did for POINTS: the portion up to the cap's remaining
+    room earns the full rate, the rest earns `afterCapBps` (0 unless the rule says
+    otherwise). Added `validateRewardRuleShape()` (new file,
+    `packages/rules-engine/src/validateRewardRuleShape.ts`) -- a pure per-rule check,
+    wired into `seed.ts` alongside the existing `validateRuleSet()` call, that **rejects
+    a rule configuration this engine cannot compute correctly instead of silently
+    miscalculating it**: a CASHBACK rule pointed at a POINTS-unit `CapGroup` (or vice
+    versa) -- the concrete bug this catches, since `capUsed()` would otherwise silently
+    sum the always-zero opposing field and the cap would never trigger -- plus any
+    nonzero "wrong reward type" field (e.g. a POINTS rule with `cashbackBps` set) and
+    `afterCapBps` set without a `capGroupId`. Current seed data has zero CASHBACK rules,
+    so this passes trivially today; it exists for the first real one. Existing POINTS
+    behavior is untouched -- the POINTS branch of `computeEarning` was not touched at
+    all, and the full pre-existing POINTS test suite passes unchanged.
+  - **Part 2 -- Refunds** (`api/src/refunds/`, new module; schema migration above also
+    added `RewardAccrual.reversedPointsEarned`/`reversedCashbackPaise`, both
+    `Int @default(0)`, per the design already written down in this file's earlier entry)
+    -- `POST /refunds` (transactionId, amountPaise, date) and `GET /refunds?transactionId=`
+    (history, ownership-scoped). Implements every item the design called for: partial
+    and full refunds (derived, never a stored flag: "full" = cumulative refunds on that
+    leg equal its `amountPaise`); `sum(existing refunds) + new amount > leg.amountPaise`
+    is rejected with 400 before any write; ownership checked the same way as every other
+    module (the transaction's card must belong to the current user); available credit
+    needed no change (`calculateOutstanding` already subtracted refunds correctly, as
+    the review's Part 3 confirmed and tested); the original `RewardAccrual.pointsEarned`/
+    `cashbackPaise` are **never** touched -- only the separate `reversedPointsEarned`/
+    `reversedCashbackPaise` fields are written, **recomputed from scratch on every
+    refund against that leg** (`floor(original * cumulativeRefundedPaise /
+    leg.amountPaise)`, clamped to the original, never incremented, so repeated partial
+    refunds never accumulate rounding drift); `OfferRedemption.reversedAt` is set only
+    when **every** leg of the whole Purchase ends up fully refunded, never on a partial
+    refund of one leg (the UNVERIFIED-assumption policy this file already documented);
+    every API response carries the reversal under field names and a note that say
+    explicitly **"Estimated reversal... not confirmed by the bank"** -- per the task's
+    "distinguish estimated from bank-confirmed" requirement, this is never presented as
+    a confirmed figure. The pre-existing "any refund blocks edit/delete" 409 guard in
+    `PurchasesService` needed **zero changes** -- confirmed, not just assumed, both by a
+    live curl check (refund then blocked edit and delete, both 409) and by a dedicated
+    real-Postgres concurrency test (below).
+  - **Concurrency for refunds**: added `TransactionsService.lockTransaction` (`SELECT
+    ... FOR UPDATE` on the `Transaction` row), extending the existing fixed global lock
+    order with Purchase still first: `RefundsService.create` locks the Purchase, then
+    this one Transaction leg, inside one `$transaction` (via a new shared helper,
+    `api/src/common/locked-transaction.ts`, extracted from `PurchasesService`'s existing
+    `runLocked`/lock-timeout-to-409 logic so Refunds and Card Payments reuse it
+    verbatim -- `PurchasesService` itself was **not modified**, to avoid any risk to
+    already-approved, already-tested code). Locking Purchase before the leg means a
+    concurrent refund and a concurrent purchase edit/delete always serialize in the same
+    order and can never deadlock.
+  - **Part 3 -- Card Payments** (`api/src/card-payments/`, new module, no schema change
+    needed -- `CardPayment` already existed) -- full CRUD: `POST /card-payments`
+    (cardId, amountPaise, date), `GET /card-payments?cardId=`, `PATCH /card-payments/:id`,
+    `DELETE /card-payments/:id`, all ownership-checked. Edit/delete row-lock the specific
+    `CardPayment` first (new private lock inside the service, same shared
+    `runLocked` helper) so a concurrent edit and delete of the same payment serialize
+    instead of racing. **Create deliberately takes no lock**: a payment only ever
+    reduces outstanding, so two concurrent payments can never cause an overspend-style
+    invariant violation the way a purchase or offer redemption can -- there is nothing
+    for a lock to protect there, and CLAUDE.md records this reasoning rather than
+    leaving it to be rediscovered. Outstanding/available-credit recalculation needed no
+    engine change -- `TransactionsService.getCardActivity` already reads `CardPayment`
+    rows into `calculateOutstanding`'s payment-subtraction term; confirmed live via curl
+    (a payment immediately reduced a test card's `outstandingPaise` by exactly its
+    amount, an edit changed it again, a delete reverted it).
+  - **Verified against real PostgreSQL with genuinely competing requests** (not just
+    mocks, matching the prior financial-correctness review's own standard): added
+    `api/src/refunds/refunds.concurrency.spec.ts` (run via the existing
+    `npm run test:concurrency`, excluded from the default suite) -- (1) two concurrent
+    refunds racing against the same 10,000-paise leg, each for 6,000 paise: confirmed
+    exactly one succeeds, the database's total refunded for that leg never exceeds the
+    original amount, and the loser leaves no partial `Refund` row; (2) a refund racing a
+    concurrent purchase delete on the very same purchase (the delete implemented inline
+    in the test, mirroring `PurchasesService.remove`'s own lock-then-check sequence):
+    confirmed exactly one of the two wins and the database ends up consistent with
+    whichever one did -- never an orphaned refund, never a purchase missing its
+    transaction row. **Proved both tests actually catch the bug they claim to** (not
+    passing vacuously): ran a disposable copy with `lockPurchase`/`lockTransaction`
+    stubbed to no-ops (deleted immediately after use) and confirmed the over-refund
+    reproduces exactly as expected (12,000 paise of refunds recorded against a
+    10,000-paise leg) before confirming the real, locked tests pass cleanly, twice in a
+    row, leaving the throwaway database at zero rows every time.
+  - 17 new `packages/rules-engine` tests (cashback after-cap split/exhaustion/rounding,
+    a reversed-amount `capUsed` test, 13 `validateRewardRuleShape` tests) -- 87 to 104,
+    all passing; rebuilt its `dist/` before touching `api` (the same cross-package
+    staleness trap from the prior review -- `api`'s own `tsc` cannot see a rules-engine
+    source change until its `dist/` is rebuilt). 24 new `api` tests (1 `lockTransaction`
+    unit test, 14 `RefundsService` tests, 9 `CardPaymentsService` tests) -- 68 to 92, all
+    passing, plus the 2 new real-database concurrency tests above (not part of that 92,
+    matching how the Purchases-milestone concurrency tests were already counted
+    separately). Both `api` and `web` builds clean; `packages/rules-engine` builds clean.
+  - **Live-verified by hand against the real dev database (curl)**, using throwaway test
+    cards/purchases cleaned up immediately after, exactly like every prior milestone: a
+    partial refund (confirmed `outstandingPaise` dropped by exactly the refund amount),
+    an over-refund correctly rejected (400), a refund correctly blocking a subsequent
+    purchase edit and delete (both 409, unchanged behavior), refund history listing, a
+    full refund on a real SBI/Axis-catalogue-linked purchase with an active offer
+    (confirmed `pointsEarned: 12` untouched, `reversedPointsEarned: 12` written
+    separately, and `OfferRedemption.reversedAt` set, all by direct SQL inspection, not
+    just the API response), a card payment reducing outstanding, its edit and delete,
+    and card-payment ownership/validation rejections (unowned card, negative amount) --
+    then all test data removed and the real database confirmed back to its exact prior
+    baseline (1 `User`, the one pre-existing real `Card`, zero everything else).
+  - Known gaps, not built now: no frontend for Refunds or Card Payments -- this task's
+    own requirement list was backend-only (ownership, validation, atomicity, concurrency,
+    recalculation), unlike the Purchases milestone's explicit frontend ask, so none was
+    added, per "do not add unrelated features"; no UI exists yet to show refund history
+    or record a payment. `STATEMENT_CYCLE` cap periods remain unimplemented (unchanged
+    from the Phase 1 audit). A capped CASHBACK rule still has no schema-level distinction
+    between "this rule intentionally earns 0% after its cap" and "this bank's card
+    actually behaves differently and nobody has modeled it yet" -- `afterCapBps: 0` reads
+    the same either way; that ambiguity is inherent to a single numeric field and wasn't
+    resolved further.
+- Done (28 Dec 2026): read-only consolidated financial-integrity audit of the whole
+  system (lifecycle tracing, invariant checks, concurrency review, reward-config
+  review), followed by a fix pass for its three confirmed findings --
+  - **H1 fixed**: `PurchasesService.create`/`update` now reject a purchase dated before
+    any of its legs' cards' `openingDate` (`loadAndValidateCards`, `purchases.service.ts`)
+    -- previously such a purchase was silently excluded from outstanding while still
+    earning full rewards and consuming cap room, a real credit-limit bypass.
+    `recommend()` applies the same rule, marking an ineligible card "skipped" instead of
+    evaluating it. Separately, `RefundInput` gained a `purchaseDate` field (the
+    underlying transaction's `Purchase.date`, populated in
+    `TransactionsService.getCardActivity`); `calculateOutstanding` (`limit.ts`) now
+    gates a refund's subtraction on that field, not the refund's own `date`, so a
+    refund against a pre-opening-date charge can never reduce outstanding for a charge
+    that was never added to it.
+  - **H2 fixed**: `loadAndValidateCards`'s card lookup now filters `archivedAt: null`,
+    matching `recommend()`, so a new Purchase can no longer be written against an
+    archived card via `create`/`update`. Archived cards remain fully visible to every
+    read path (history, refunds, card payments) -- only new Purchase writes are blocked.
+  - **M1 fixed**: `computeEarning`'s CASHBACK cap-straddle split (`caps.ts`) no longer
+    uses a floor-based inverse of the forward earning formula to find the capped
+    portion's boundary (which could understate it and overcredit the after-cap
+    remainder by a few paise); it now uses integer ceiling division
+    (`ceilDiv`) to find the true minimal spend, then re-applies the forward formula and
+    clamps to `capRemainingBefore` as a safety net for any out-of-range `cashbackBps`.
+    POINTS' own branch was not touched.
+  - M2 (nullable `RewardAccrual.ruleId`) is documented, not fixed -- see the Data
+    model section's `RewardAccrual` bullet below.
+  - `packages/rules-engine` grew from 104 to 116 passing tests (12 new: M1 regression +
+    boundary/edge cases, two calendar-month-boundary `capUsed` tests, a refund
+    `purchaseDate`-gating test, a `RefundInput.purchaseDate` date-normalization test).
+    `api` grew from 92 to 101 passing tests (9 new: H1/H2 create/update/recommend
+    coverage). All 4 real-Postgres concurrency tests (2 purchases, 2 refunds) still
+    pass unchanged against the throwaway `swipesmart_concurrency_test` database, which
+    read back at zero rows both before and after. `api`, `web` and `rules-engine`
+    builds all clean. The real `swipesmart` database was touched only with read-only
+    `SELECT`s throughout, confirmed unchanged (1 User, 1 Card, 0 Purchase,
+    3 CardProduct, 36 RewardRule, 2 Offer). No commit or push was made.
+  - Not done, by design (out of this task's scope): `STATEMENT_CYCLE` caps remain
+    unimplemented (a design was proposed in the audit, not built); no frontend changes.
+- Next: Phase 1 feature modules remaining -- reward cap and offer-use tracking UI, bill
+  due date, excluded-category handling verification, login; frontend for Refunds and
+  Card Payments if a future task asks for it
+- Open questions: none
+
+## Local dev environment
+- PostgreSQL runs via `docker-compose.yml` at the repo root (container `swipesmart-db`,
+  Postgres 18, db `swipesmart`, user `postgres`). The password comes from
+  `POSTGRES_PASSWORD` in a root `.env` (gitignored; copy `.env.example` to make one --
+  default value `localdev`, matching what the running container already has).
+- **Host port is 5433, not 5432** -- a native Windows PostgreSQL service (not part of this
+  project) already listens on 5432 on this machine, confirmed via `netstat`/`Get-Process`.
+  `api/.env` points at `127.0.0.1:5433`. Don't remap this back to 5432 without checking
+  that native service first.
+- `npm install` at the repo root installs all three workspaces.
+- `cd api && npx prisma migrate dev` applies schema changes; if the migration touches
+  `RewardAccrual`, re-check the hand-added CHECK constraint at the bottom of the newest
+  migration's `migration.sql` survives (Prisma's auto-diff doesn't know about it).
+- `cd api && npx ts-node prisma/seed.ts` reloads the catalogue (upserts, atomic -- safe to
+  rerun at any time, including after real Cards reference the catalogue).
+- `npm run test:concurrency` (from `api/`) runs real-PostgreSQL concurrency specs
+  (`*.concurrency.spec.ts`, currently just `purchases.concurrency.spec.ts`) against a
+  **throwaway** database -- never `swipesmart`. Recreate it any time with:
+  `docker exec swipesmart-db psql -U postgres -d postgres -c 'CREATE DATABASE
+  swipesmart_concurrency_test;'` then, from `api/`:
+  `DATABASE_URL="postgresql://postgres:localdev@127.0.0.1:5433/swipesmart_concurrency_test"
+  npx prisma migrate deploy`. The spec file defaults to that same URL
+  (`CONCURRENCY_TEST_DATABASE_URL` overrides it); it cleans up every row it writes, so
+  the database should read back at zero rows after a run.
+
+## Stack
+- Frontend (`/web`): React, TypeScript, Redux Toolkit, Vite, installable PWA
+- Backend (`/api`): NestJS, TypeScript, Prisma, PostgreSQL
+- Rules engine (`/packages/rules-engine`): plain TypeScript, no NestJS or Prisma imports, tested with Jest
+
+I know React and Express but I am new to NestJS. Explain NestJS concepts briefly as you use them.
+
+## Rules
+- Never store card numbers, CVV, expiry or OTPs.
+- Store money as integer paise.
+- Do not store "cap remaining". Calculate it from transactions.
+- Reward rules have valid-from and valid-to dates.
+- Every rules-engine change needs tests.
+
+## Phase 1 (build only this for now)
+This list is final. New ideas go into Phase 2 or later.
+- Add, edit and remove cards
+- Credit limit, available limit and usage warning
+- Best card with reason, and split-payment suggestion
+- Transaction add, edit and delete
+- Reward cap and offer-use tracking
+- Bill payment entry
+- Bill due date shown for each card (Card needs a due day)
+- Refunds and cancelled orders give back limit, cap and offer use (link a refund to its transaction)
+- Excluded categories such as fuel and rent earn nothing
+- Offers have valid-from and valid-to dates; never suggest an expired one
+- Login (last)
+
+Phase 2: dashboard, missed benefits, SMS paste, statement upload, fee waiver and milestones, due date reminders, points balance and expiry, correcting points to match the bank.
+
+Phase 3: cap and offer alerts, Gmail import, AI offer extraction, offer admin, monthly summary.
+
+Left out for now: EMI tracking, lounge tracking, RuPay UPI rewards, family or shared cards.
+
+## Data model (approved, built -- see `api/prisma/schema.prisma`, 15 models)
+- User, Card (billing day + due day, credit limit, opening outstanding + opening date, `archivedAt` for removal)
+- Purchase (one real-world buy: merchant/category/channel/date/`totalAmountPaise`) + Transaction
+  (one card's leg of a Purchase -- exactly one for a normal buy, 2+ for a split payment)
+- Refund (linked to a Transaction leg), CardPayment
+- RewardAccrual (frozen snapshot of what a leg earned, so later RewardRule edits never
+  rewrite history; CHECK constraint enforces POINTS xor CASHBACK population;
+  `reversedPointsEarned`/`reversedCashbackPaise`, added for Refunds, are a separate,
+  Refunds-module-only, always-estimated reversal amount -- the original
+  pointsEarned/cashbackPaise are never rewritten by a refund either). `ruleId` is
+  nullable in the schema, but every current write path always sets it (an accrual is
+  only ever created when `selectRule` actually matched a rule) -- **no code writes a
+  null `ruleId` today**. If a future feature ever does (e.g. Phase 2's "correcting
+  points to match the bank", which implies a manual/corrective accrual with no backing
+  rule), it is NOT automatically counted against any reward cap: `capUsed()` (`caps.ts`)
+  explicitly skips any accrual with a falsy `ruleId`, and `buildCardEvaluationInput`'s
+  own accrual query (`transactions.service.ts`) filters `ruleId: { in: ruleIds }`,
+  which never even fetches such a row. That feature must decide and implement its own
+  cap-accounting policy for a null-`ruleId` accrual (e.g. a manual correction that
+  should still count toward the cap vs. one that deliberately shouldn't) -- do not
+  assume the current silent exclusion is the right behavior for it without checking.
+- CardProduct (the bank's catalogue entry, e.g. "SBI SimplyCLICK"), Category, Merchant
+- CapGroup (shareable cap), RewardRule (EARN/EXCLUDE, `priority`, EXCLUDE always overrides
+  EARN; `afterCapBps`, added for the cashback-cap review, is CASHBACK's per-rule
+  equivalent of `afterCapPoints`, default 0)
+- Offer, OfferRedemption (one per Purchase, `reversedAt` on full refund)
+- PointValue (dated series, since the paise-per-point value is disputed in the seed notes)
+
+## Credit limit (Phase 1, built)
+- outstanding = openingOutstandingPaise + transactions (dated by `Purchase.date`) - card
+  payments - refunds, each filtered to `>= Card.openingDate`. Available limit = credit
+  limit - outstanding. Never stored, always calculated (`packages/rules-engine/src/limit.ts`).
+- Don't recommend a card for more than its available limit; show why it was skipped, and
+  consider it in split payments (`packages/rules-engine/src/bestCard.ts`).
+- Utilisation = outstanding / limit; warn at/above `User.utilisationWarnPercent` (default 30).
+- Credit limit is separate from reward caps (CapGroup).
+- Reward-cap and offer-use-per-month calculations are keyed by `Purchase.date`, never by
+  when the transaction was entered -- a backdated entry consumes the correct month's cap.
+- Reward cap usage is always per-card, never pooled across cards sharing a CardProduct.
+- Split-payment and refund/offer-reversal writes are atomic (one DB transaction); a
+  Purchase's legs are edited as a complete replacement set, never patched one at a time,
+  so `sum(legs.amountPaise) == Purchase.totalAmountPaise` can never be left violated.
+- Deleting a Card with any transaction/payment history is blocked by the DB (`Restrict`);
+  use `archivedAt` instead. Deleting a User only succeeds if none of their cards have
+  history -- verified against real PostgreSQL, not assumed.
+
+## Seed data
+Collected 24 Dec 2026, partly from review sites. Verify against bank pages before relying on it.
+
+**SBI SimplyCLICK** (1 point = 25 paise)
+- 10 points per Rs 100: Apollo 24x7, BookMyShow, Cleartrip, Domino's, IGP, Myntra, Netmeds, Swiggy, Yatra, GyFTR, Tata CLiQ
+- 5 points per Rs 100: other online
+- 1 point per Rs 100: offline, and online after the cap
+- Cap: 10,000 points per calendar month. Sources disagree on whether 10X shares it with 5X. Assume shared, and keep it configurable.
+- No points: rent, government, gaming, wallet loads, fuel, cash, Flexipay
+
+**HDFC MoneyBack+** (1 point = 20 paise; some sources say 25)
+- 20 points per Rs 200: Amazon, Flipkart, Swiggy, BigBasket, Reliance Smart; cap 2,500 points per calendar month
+- 2 points per Rs 200: other spends
+- No points: fuel, rent, government, wallet loads
+- **Unverified assumption, encoded in the seed data, not a confirmed bank benefit:** the
+  2,500-point cap is modeled as applying only to the 20X merchant bonus, leaving the 2X
+  base rate uncapped. The source notes never state this explicitly -- check HDFC's own
+  page before relying on it.
+
+**Axis My Zone** (1 point = 20 paise)
+- 4 points per Rs 200: eligible spends
+- Swiggy: Rs 120 off orders of Rs 500 or more, 2 uses per month
+- Movies on District: second ticket free up to Rs 200 per month, needs Rs 25,000 spend in the previous 3 months
+- No points: rent, wallet loads, fuel, government, EMI

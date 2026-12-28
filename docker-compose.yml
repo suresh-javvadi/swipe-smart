@@ -1,0 +1,24 @@
+services:
+  db:
+    image: postgres:18
+    container_name: swipesmart-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: swipesmart
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    ports:
+      # Host 5432 is taken by a native PostgreSQL service on this machine
+      # (confirmed via netstat/Get-Process), so the container uses 5433 on
+      # the host side. Inside the container/network it is still 5432.
+      - "5433:5432"
+    volumes:
+      - swipesmart-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d swipesmart"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  swipesmart-data:
+    external: true

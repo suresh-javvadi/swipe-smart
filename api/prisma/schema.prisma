@@ -1,0 +1,297 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Channel {
+  ONLINE
+  OFFLINE
+}
+
+enum RuleKind {
+  EARN
+  EXCLUDE
+}
+
+enum RewardType {
+  POINTS
+  CASHBACK
+}
+
+enum CapUnit {
+  POINTS
+  PAISE
+}
+
+enum CapPeriod {
+  CALENDAR_MONTH
+  STATEMENT_CYCLE
+}
+
+enum DiscountType {
+  FLAT
+  PERCENT
+}
+
+enum TransactionSource {
+  MANUAL
+  SMS
+  STATEMENT
+  EMAIL
+}
+
+// ---------- User's own data ----------
+
+model User {
+  id                     String   @id @default(uuid())
+  email                  String   @unique
+  passwordHash           String?
+  utilisationWarnPercent Int      @default(30)
+  createdAt              DateTime @default(now())
+  cards                  Card[]
+}
+
+model Card {
+  id                      String        @id @default(uuid())
+  userId                  String
+  productId               String?
+  name                    String
+  bank                    String
+  billingDay              Int
+  dueDay                  Int
+  creditLimitPaise        Int
+  openingOutstandingPaise Int           @default(0)
+  openingDate             DateTime      @db.Date
+  archivedAt              DateTime?
+  createdAt               DateTime      @default(now())
+  updatedAt               DateTime      @updatedAt
+  user                    User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  product                 CardProduct?  @relation(fields: [productId], references: [id], onDelete: Restrict)
+  transactions            Transaction[]
+  payments                CardPayment[]
+
+  @@index([userId])
+}
+
+model Purchase {
+  id               String            @id @default(uuid())
+  merchantId       String?
+  categoryId       String
+  channel          Channel
+  date             DateTime          @db.Date
+  totalAmountPaise Int // the order's total; app layer checks sum(transactions.amountPaise) == this
+  note             String?
+  source           TransactionSource @default(MANUAL)
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+  merchant         Merchant?         @relation(fields: [merchantId], references: [id], onDelete: Restrict)
+  category         Category          @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  transactions     Transaction[]
+  offerRedemption  OfferRedemption?
+
+  @@index([date])
+}
+
+// One card's share of a Purchase. A normal purchase has exactly one;
+// a split payment has two or more, one per card used.
+model Transaction {
+  id            String         @id @default(uuid())
+  purchaseId    String
+  cardId        String
+  amountPaise   Int // this card's share of the purchase
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+  purchase      Purchase       @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  card          Card           @relation(fields: [cardId], references: [id], onDelete: Restrict)
+  refunds       Refund[]
+  rewardAccrual RewardAccrual?
+
+  @@index([cardId, createdAt])
+  @@index([purchaseId])
+}
+
+model Refund {
+  id            String      @id @default(uuid())
+  transactionId String
+  amountPaise   Int
+  date          DateTime    @db.Date
+  createdAt     DateTime    @default(now())
+  transaction   Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+
+  @@index([transactionId])
+}
+
+model CardPayment {
+  id          String   @id @default(uuid())
+  cardId      String
+  amountPaise Int
+  date        DateTime @db.Date
+  createdAt   DateTime @default(now())
+  card        Card     @relation(fields: [cardId], references: [id], onDelete: Restrict)
+
+  @@index([cardId, date])
+}
+
+// Snapshot of what a transaction leg actually earned, frozen at
+// computation time so later edits to RewardRule never rewrite history.
+// rewardType = POINTS requires pointsEarned set and cashbackPaise null, and
+// vice versa for CASHBACK -- enforced by a CHECK constraint added by hand to
+// the migration SQL (schema.prisma has no @@check attribute in Prisma 7).
+model RewardAccrual {
+  id            String      @id @default(uuid())
+  transactionId String      @unique
+  ruleId        String?
+  rewardType    RewardType
+  pointsEarned  Int?
+  cashbackPaise Int?
+  // Set only by the Refunds module, recomputed from scratch on every new
+  // Refund against this leg (never incremented), as
+  // floor(original * cumulativeRefundedPaise / transaction.amountPaise) --
+  // pointsEarned/cashbackPaise above are NEVER rewritten, preserving the
+  // original frozen snapshot. This reversal amount is an ESTIMATE (a
+  // proportional default, not a bank-confirmed figure) -- see CLAUDE.md's
+  // refund-lifecycle design note. Always 0 when the opposing reward type's
+  // field above is the one that was earned (mirrors the pointsEarned/
+  // cashbackPaise xor).
+  reversedPointsEarned  Int      @default(0)
+  reversedCashbackPaise Int      @default(0)
+  computedAt    DateTime    @default(now())
+  transaction   Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  rule          RewardRule? @relation(fields: [ruleId], references: [id], onDelete: Restrict)
+
+  @@index([ruleId])
+}
+
+// ---------- Shared catalogue (seeded, not per-user) ----------
+
+model CardProduct {
+  id             String       @id @default(uuid())
+  bank           String
+  name           String
+  pointsUnitName String? // display label e.g. "CashPoints", "Reward Points"
+  capGroups      CapGroup[]
+  rewardRules    RewardRule[]
+  offers         Offer[]
+  pointValues    PointValue[]
+  cards          Card[]
+
+  @@unique([bank, name])
+}
+
+model Category {
+  id          String       @id @default(uuid())
+  name        String       @unique
+  merchants   Merchant[]
+  rewardRules RewardRule[]
+  purchases   Purchase[]
+}
+
+model Merchant {
+  id                String       @id @default(uuid())
+  name              String       @unique
+  defaultCategoryId String
+  defaultCategory   Category     @relation(fields: [defaultCategoryId], references: [id], onDelete: Restrict)
+  rewardRules       RewardRule[]
+  offers            Offer[]
+  purchases         Purchase[]
+}
+
+model CapGroup {
+  id          String       @id @default(uuid())
+  productId   String
+  name        String
+  limit       Int
+  unit        CapUnit
+  period      CapPeriod
+  product     CardProduct  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  rewardRules RewardRule[]
+
+  @@unique([productId, name])
+}
+
+model RewardRule {
+  id             String          @id @default(uuid())
+  productId      String
+  kind           RuleKind        @default(EARN)
+  rewardType     RewardType      @default(POINTS)
+  priority       Int             @default(0) // lower evaluates first when more than one EARN rule matches
+  merchantId     String?
+  categoryId     String?
+  channel        Channel?
+  points         Int             @default(0)
+  cashbackBps    Int             @default(0) // basis points; used when rewardType = CASHBACK
+  perAmountPaise Int             @default(10000)
+  capGroupId     String?
+  afterCapPoints Int             @default(0)
+  // Rate applied to the remainder of a leg once its capGroup's remaining
+  // limit is hit, for CASHBACK rules only (mirrors afterCapPoints for
+  // POINTS) -- basis points. Default 0 means "earns nothing after the cap
+  // is reached", the same behavior this project had before this field
+  // existed; a nonzero value models a bank whose card keeps paying a
+  // reduced cashback rate past the cap instead of stopping. Deliberately
+  // explicit per rule (never hardcoded), since banks are not assumed to
+  // share one cap interpretation -- see CLAUDE.md's cashback-cap note.
+  // Meaningless (and rejected by validateRewardRuleShape) unless
+  // rewardType = CASHBACK and capGroupId is set.
+  afterCapBps    Int             @default(0)
+  validFrom      DateTime        @db.Date
+  validTo        DateTime?       @db.Date
+  product        CardProduct     @relation(fields: [productId], references: [id], onDelete: Cascade)
+  merchant       Merchant?       @relation(fields: [merchantId], references: [id], onDelete: Restrict)
+  category       Category?       @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  capGroup       CapGroup?       @relation(fields: [capGroupId], references: [id], onDelete: Restrict)
+  accruals       RewardAccrual[]
+
+  @@index([productId, validFrom])
+}
+
+model Offer {
+  id                     String            @id @default(uuid())
+  productId              String
+  merchantId             String
+  title                  String
+  discountType           DiscountType
+  discountValue          Int
+  maxDiscountPaise       Int?
+  minSpendPaise          Int               @default(0)
+  usesPerMonth           Int? // Phase 1 counts this by calendar month only, regardless of the card's statement cycle
+  requiredPastSpendPaise Int?
+  requiredPastMonths     Int?
+  validFrom              DateTime          @db.Date
+  validTo                DateTime?         @db.Date
+  product                CardProduct       @relation(fields: [productId], references: [id], onDelete: Cascade)
+  merchant               Merchant          @relation(fields: [merchantId], references: [id], onDelete: Restrict)
+  redemptions            OfferRedemption[]
+
+  @@index([productId, merchantId])
+}
+
+// One purchase can use at most one offer. Kept separate from Purchase so the
+// discount actually given, and whether it was later reversed, are tracked
+// without touching the Purchase/Transaction rows themselves.
+model OfferRedemption {
+  id            String    @id @default(uuid())
+  purchaseId    String    @unique
+  offerId       String
+  discountPaise Int
+  reversedAt    DateTime? // set when the linked purchase is fully refunded/cancelled
+  createdAt     DateTime  @default(now())
+  purchase      Purchase  @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  offer         Offer     @relation(fields: [offerId], references: [id], onDelete: Restrict)
+
+  @@index([offerId, reversedAt])
+}
+
+model PointValue {
+  id            String      @id @default(uuid())
+  productId     String
+  paisePerPoint Int
+  validFrom     DateTime    @db.Date
+  product       CardProduct @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([productId, validFrom])
+}

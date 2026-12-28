@@ -1,0 +1,39 @@
+import { api } from '../../app/api';
+import type { Card, CreateCardInput, UpdateCardInput } from './types';
+
+// RTK Query concept: injectEndpoints adds these to the base `api` slice.
+// providesTags/invalidatesTags drive automatic refetching -- creating,
+// updating, archiving or deleting a card invalidates the 'Card' list tag,
+// so the cards list screen refetches without any manual dispatch.
+export const cardsApi = api.injectEndpoints({
+  endpoints: (builder) => ({
+    listCards: builder.query<Card[], { includeArchived: boolean }>({
+      query: ({ includeArchived }) => `/cards${includeArchived ? '?includeArchived=true' : ''}`,
+      providesTags: ['Card'],
+    }),
+    createCard: builder.mutation<Card, CreateCardInput>({
+      query: (body) => ({ url: '/cards', method: 'POST', body }),
+      invalidatesTags: ['Card'],
+    }),
+    updateCard: builder.mutation<Card, { id: string; body: UpdateCardInput }>({
+      query: ({ id, body }) => ({ url: `/cards/${id}`, method: 'PATCH', body }),
+      invalidatesTags: ['Card'],
+    }),
+    archiveCard: builder.mutation<Card, string>({
+      query: (id) => ({ url: `/cards/${id}/archive`, method: 'POST' }),
+      invalidatesTags: ['Card'],
+    }),
+    deleteCard: builder.mutation<void, string>({
+      query: (id) => ({ url: `/cards/${id}`, method: 'DELETE' }),
+      invalidatesTags: ['Card'],
+    }),
+  }),
+});
+
+export const {
+  useListCardsQuery,
+  useCreateCardMutation,
+  useUpdateCardMutation,
+  useArchiveCardMutation,
+  useDeleteCardMutation,
+} = cardsApi;

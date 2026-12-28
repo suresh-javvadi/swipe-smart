@@ -1,0 +1,20 @@
+{
+  "name": "@swipe-smart/rules-engine",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Plain TypeScript rules engine for credit limit, reward caps, offers and best-card/split-payment logic. No NestJS or Prisma imports.",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "jest",
+    "test:watch": "jest --watch"
+  },
+  "devDependencies": {
+    "@types/jest": "^30.0.0",
+    "@types/node": "^24.0.0",
+    "jest": "^30.0.0",
+    "ts-jest": "^29.2.5",
+    "typescript": "^5.7.3"
+  }
+}
