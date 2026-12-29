@@ -15,6 +15,10 @@ export interface Card {
   availableCreditPaise: number;
   utilisationPercent: number;
   isOverWarning: boolean;
+  nextBillDate: string; // "YYYY-MM-DD"
+  daysUntilBill: number;
+  nextDueDate: string; // "YYYY-MM-DD"
+  daysUntilDue: number;
 }
 
 // Mirrors api/src/cards/dto/create-card.dto.ts.
@@ -29,4 +33,15 @@ export interface CreateCardInput {
   dueDay: number;
 }
 
-export type UpdateCardInput = Partial<CreateCardInput>;
+// Mirrors api/src/cards/dto/update-card.dto.ts: productId is widened to
+// allow an explicit null (unlink the card's product), distinct from
+// omitting the field entirely (leave the current link unchanged).
+export type UpdateCardInput = Partial<Omit<CreateCardInput, 'productId'>> & { productId?: string | null };
+
+// Mirrors api/src/catalogue/catalogue.controller.ts's GET /card-products.
+export interface CardProduct {
+  id: string;
+  bank: string;
+  name: string;
+  pointsUnitName: string | null;
+}

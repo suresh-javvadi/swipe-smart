@@ -1,5 +1,6 @@
 import { api } from '../../app/api';
-import type { Card, CreateCardInput, UpdateCardInput } from './types';
+import type { Card, CardProduct, CreateCardInput, UpdateCardInput } from './types';
+import type { CardUsage } from './usageTypes';
 
 // RTK Query concept: injectEndpoints adds these to the base `api` slice.
 // providesTags/invalidatesTags drive automatic refetching -- creating,
@@ -17,7 +18,9 @@ export const cardsApi = api.injectEndpoints({
     }),
     updateCard: builder.mutation<Card, { id: string; body: UpdateCardInput }>({
       query: ({ id, body }) => ({ url: `/cards/${id}`, method: 'PATCH', body }),
-      invalidatesTags: ['Card'],
+      // Changing a card's linked product changes its reward caps/offers,
+      // so this must invalidate 'CardUsage' too, not just 'Card'.
+      invalidatesTags: ['Card', 'CardUsage'],
     }),
     archiveCard: builder.mutation<Card, string>({
       query: (id) => ({ url: `/cards/${id}/archive`, method: 'POST' }),
@@ -26,6 +29,18 @@ export const cardsApi = api.injectEndpoints({
     deleteCard: builder.mutation<void, string>({
       query: (id) => ({ url: `/cards/${id}`, method: 'DELETE' }),
       invalidatesTags: ['Card'],
+    }),
+    // Reward-cap and offer-use tracking for one card. Tagged separately
+    // from 'Card' (not every Card write changes usage, but every write
+    // that can -- a purchase create/update/delete -- invalidates both).
+    getCardUsage: builder.query<CardUsage, string>({
+      query: (id) => `/cards/${id}/usage`,
+      providesTags: (_result, _error, id) => [{ type: 'CardUsage', id }],
+    }),
+    // Catalogue read, not a 'Card' concern -- never invalidated by a card
+    // write; the catalogue itself only ever changes via prisma/seed.ts.
+    listCardProducts: builder.query<CardProduct[], void>({
+      query: () => '/card-products',
     }),
   }),
 });
@@ -36,4 +51,6 @@ export const {
   useUpdateCardMutation,
   useArchiveCardMutation,
   useDeleteCardMutation,
+  useGetCardUsageQuery,
+  useListCardProductsQuery,
 } = cardsApi;

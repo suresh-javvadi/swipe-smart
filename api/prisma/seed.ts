@@ -31,6 +31,9 @@ if (!connectionString) throw new Error('DATABASE_URL is not set');
 const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString }) });
 
 const COLLECTED_ON = new Date('2026-12-24T00:00:00.000Z'); // CLAUDE.md: "Collected 24 Dec 2026"
+// Swiggy Ornge HDFC and Yes Bank PaisaSave were researched and added
+// later than the original three products above.
+const NEW_PRODUCTS_COLLECTED_ON = new Date('2026-12-29T00:00:00.000Z');
 
 function slugify(name: string): string {
   return name
@@ -97,6 +100,10 @@ async function main() {
         'Wallet Load',
         'Cash Withdrawal',
         'EMI / Flexipay',
+        // Added for Yes Bank PaisaSave's dining+travel bonus -- distinct from
+        // 'Food Delivery' (online apps like Swiggy/Zomato), since PaisaSave's
+        // bonus is described by every source as restaurant/dine-in spend.
+        'Dining',
       ] as const;
       const categories = Object.fromEntries(
         await Promise.all(
@@ -389,6 +396,211 @@ async function main() {
         trackRule({ id, ...data });
       }
 
+      // ---------- Swiggy Ornge HDFC Bank Credit Card ----------
+      // Collected 29 Dec 2026, from HDFC's own product page plus review
+      // sites -- sources partly disagree, verify before relying on it.
+      // Cashback, not points, so there's no PointValue row (cashbackBps
+      // converts straight to paise). HDFC currently lists 5% cashback on
+      // Swiggy app spends (Food, Instamart, Dineout), 5% on other online
+      // spends, and 1% on everything else -- modeled here as three EARN
+      // CASHBACK rules by priority (merchant-specific first). The
+      // 10%/₹249-minimum rate belongs to the separate BLCK variant, not
+      // Ornge, and is deliberately not modeled on this product.
+      // UNVERIFIED cap assumption: a ₹1,500/month cap is applied only to
+      // the Swiggy-app 5% bonus (one source splits Swiggy and "other
+      // spend" into separate caps; another gives a single combined
+      // figure) -- the "other online" 5% rate is left uncapped here since
+      // no source gave it its own confirmed limit. Treat this cap split
+      // as a modeling guess, not a confirmed HDFC rule, same caveat class
+      // as this file's existing SBI/HDFC MoneyBack+ notes.
+      const swiggyOrnge = await tx.cardProduct.upsert({
+        where: { bank_name: { bank: 'HDFC', name: 'Swiggy Ornge' } },
+        create: { bank: 'HDFC', name: 'Swiggy Ornge', pointsUnitName: null },
+        update: { pointsUnitName: null },
+      });
+      const swiggyOrngeCap = await tx.capGroup.upsert({
+        where: { productId_name: { productId: swiggyOrnge.id, name: 'Monthly Swiggy-app cashback cap' } },
+        create: { productId: swiggyOrnge.id, name: 'Monthly Swiggy-app cashback cap', limit: 1500_00, unit: 'PAISE', period: 'CALENDAR_MONTH' },
+        update: { limit: 1500_00, unit: 'PAISE', period: 'CALENDAR_MONTH' },
+      });
+      trackCapGroup(swiggyOrngeCap);
+      {
+        // 5% on the Swiggy app itself (food delivery, Instamart, Dineout),
+        // capped at Rs 1,500/month; falls back to the 1% base rate after.
+        const id = 'swiggy-ornge-5x-swiggy-app';
+        const data = {
+          productId: swiggyOrnge.id,
+          kind: 'EARN' as const,
+          rewardType: 'CASHBACK' as const,
+          priority: 0,
+          merchantId: merchants['Swiggy'].id,
+          categoryId: null,
+          channel: null,
+          points: 0,
+          cashbackBps: 500,
+          perAmountPaise: 1,
+          capGroupId: swiggyOrngeCap.id,
+          afterCapPoints: 0,
+          afterCapBps: 100,
+          validFrom: NEW_PRODUCTS_COLLECTED_ON,
+          validTo: null,
+        };
+        await tx.rewardRule.upsert({ where: { id }, create: { id, ...data }, update: data });
+        trackRule({ id, ...data });
+      }
+      {
+        // 5% on other ONLINE spends -- left uncapped, see the note above.
+        const id = 'swiggy-ornge-5x-online';
+        const data = {
+          productId: swiggyOrnge.id,
+          kind: 'EARN' as const,
+          rewardType: 'CASHBACK' as const,
+          priority: 10,
+          merchantId: null,
+          categoryId: null,
+          channel: 'ONLINE' as const,
+          points: 0,
+          cashbackBps: 500,
+          perAmountPaise: 1,
+          capGroupId: null,
+          afterCapPoints: 0,
+          afterCapBps: 0,
+          validFrom: NEW_PRODUCTS_COLLECTED_ON,
+          validTo: null,
+        };
+        await tx.rewardRule.upsert({ where: { id }, create: { id, ...data }, update: data });
+        trackRule({ id, ...data });
+      }
+      {
+        // 1% base rate on everything else (OFFLINE spends).
+        const id = 'swiggy-ornge-1x-offline';
+        const data = {
+          productId: swiggyOrnge.id,
+          kind: 'EARN' as const,
+          rewardType: 'CASHBACK' as const,
+          priority: 20,
+          merchantId: null,
+          categoryId: null,
+          channel: 'OFFLINE' as const,
+          points: 0,
+          cashbackBps: 100,
+          perAmountPaise: 1,
+          capGroupId: null,
+          afterCapPoints: 0,
+          afterCapBps: 0,
+          validFrom: NEW_PRODUCTS_COLLECTED_ON,
+          validTo: null,
+        };
+        await tx.rewardRule.upsert({ where: { id }, create: { id, ...data }, update: data });
+        trackRule({ id, ...data });
+      }
+      for (const categoryName of ['Fuel', 'Rent', 'Government Payments', 'Wallet Load'] as const) {
+        const id = `swiggy-ornge-exclude-${slugify(categoryName)}`;
+        const data = {
+          productId: swiggyOrnge.id,
+          kind: 'EXCLUDE' as const,
+          priority: 0,
+          merchantId: null,
+          categoryId: categories[categoryName].id,
+          channel: null,
+          points: 0,
+          perAmountPaise: 1,
+          capGroupId: null,
+          afterCapPoints: 0,
+          validFrom: NEW_PRODUCTS_COLLECTED_ON,
+          validTo: null,
+        };
+        await tx.rewardRule.upsert({ where: { id }, create: { id, ...data }, update: data });
+        trackRule({ id, ...data });
+      }
+
+      // ---------- Yes Bank / Paisabazaar PaisaSave ----------
+      // Collected 29 Dec 2026. The card was relaunched in Dec 2025 with a
+      // different reward structure than its 2024 launch -- this models the
+      // current (post-relaunch) structure only; sources partly disagree on
+      // exact figures, verify before relying on it. Cashback, not points.
+      // UNVERIFIED: this card's headline benefit ("6% on dining and travel,
+      // ₹3,000/month combined cap, 1% after") is modeled as two EARN
+      // CASHBACK rules (Dining category, Travel category) sharing one
+      // capGroup -- the "Dining" category is new (see categoryNames above)
+      // since no merchant/category data distinguishes dine-in from food
+      // delivery apps in this catalogue yet.
+      const paisaSave = await tx.cardProduct.upsert({
+        where: { bank_name: { bank: 'Yes Bank', name: 'PaisaSave' } },
+        create: { bank: 'Yes Bank', name: 'PaisaSave', pointsUnitName: null },
+        update: { pointsUnitName: null },
+      });
+      const paisaSaveCap = await tx.capGroup.upsert({
+        where: { productId_name: { productId: paisaSave.id, name: 'Monthly dining + travel cashback cap' } },
+        create: { productId: paisaSave.id, name: 'Monthly dining + travel cashback cap', limit: 3000_00, unit: 'PAISE', period: 'CALENDAR_MONTH' },
+        update: { limit: 3000_00, unit: 'PAISE', period: 'CALENDAR_MONTH' },
+      });
+      trackCapGroup(paisaSaveCap);
+      for (const categoryName of ['Dining', 'Travel'] as const) {
+        const id = `paisasave-6x-${slugify(categoryName)}`;
+        const data = {
+          productId: paisaSave.id,
+          kind: 'EARN' as const,
+          rewardType: 'CASHBACK' as const,
+          priority: 0,
+          merchantId: null,
+          categoryId: categories[categoryName].id,
+          channel: null,
+          points: 0,
+          cashbackBps: 600,
+          perAmountPaise: 1,
+          capGroupId: paisaSaveCap.id,
+          afterCapPoints: 0,
+          afterCapBps: 100,
+          validFrom: NEW_PRODUCTS_COLLECTED_ON,
+          validTo: null,
+        };
+        await tx.rewardRule.upsert({ where: { id }, create: { id, ...data }, update: data });
+        trackRule({ id, ...data });
+      }
+      {
+        // 1% base rate on everything else, uncapped.
+        const id = 'paisasave-1x-other';
+        const data = {
+          productId: paisaSave.id,
+          kind: 'EARN' as const,
+          rewardType: 'CASHBACK' as const,
+          priority: 10,
+          merchantId: null,
+          categoryId: null,
+          channel: null,
+          points: 0,
+          cashbackBps: 100,
+          perAmountPaise: 1,
+          capGroupId: null,
+          afterCapPoints: 0,
+          afterCapBps: 0,
+          validFrom: NEW_PRODUCTS_COLLECTED_ON,
+          validTo: null,
+        };
+        await tx.rewardRule.upsert({ where: { id }, create: { id, ...data }, update: data });
+        trackRule({ id, ...data });
+      }
+      for (const categoryName of ['Fuel', 'Rent', 'Government Payments', 'Wallet Load'] as const) {
+        const id = `paisasave-exclude-${slugify(categoryName)}`;
+        const data = {
+          productId: paisaSave.id,
+          kind: 'EXCLUDE' as const,
+          priority: 0,
+          merchantId: null,
+          categoryId: categories[categoryName].id,
+          channel: null,
+          points: 0,
+          perAmountPaise: 1,
+          capGroupId: null,
+          afterCapPoints: 0,
+          validFrom: NEW_PRODUCTS_COLLECTED_ON,
+          validTo: null,
+        };
+        await tx.rewardRule.upsert({ where: { id }, create: { id, ...data }, update: data });
+        trackRule({ id, ...data });
+      }
+
       // Audit finding A4: validate the full rule set for genuinely
       // overlapping same-priority EARN rules before committing anything.
       const overlaps = validateRuleSet(rulesForValidation);
@@ -467,7 +679,13 @@ async function main() {
       });
 
       // eslint-disable-next-line no-console
-      console.log('Seed complete (atomic, upsert-based):', { sbi: sbi.id, hdfc: hdfc.id, axis: axis.id });
+      console.log('Seed complete (atomic, upsert-based):', {
+        sbi: sbi.id,
+        hdfc: hdfc.id,
+        axis: axis.id,
+        swiggyOrnge: swiggyOrnge.id,
+        paisaSave: paisaSave.id,
+      });
     },
     { timeout: 30_000 },
   );

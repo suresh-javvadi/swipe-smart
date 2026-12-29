@@ -26,6 +26,11 @@ export class CardsController {
     return this.cardsService.update(id, dto);
   }
 
+  @Get(':id/usage')
+  getUsage(@Param('id') id: string) {
+    return this.cardsService.getUsage(id);
+  }
+
   @Post(':id/archive')
   archive(@Param('id') id: string) {
     return this.cardsService.archive(id);

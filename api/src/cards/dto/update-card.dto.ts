@@ -16,9 +16,15 @@ export class UpdateCardDto {
   @MinLength(1)
   bank?: string;
 
+  // Undefined (omitted) means "leave unchanged"; null means "unlink the
+  // product" -- @IsOptional() treats both null and undefined as "skip
+  // further validators", so an explicit null reaches the service below
+  // without ever failing @IsString(). CardsService only calls
+  // assertProductExists() when this is a truthy string, so null never
+  // triggers the "product not found" check it doesn't need.
   @IsOptional()
   @IsString()
-  productId?: string;
+  productId?: string | null;
 
   @IsOptional()
   @IsInt()

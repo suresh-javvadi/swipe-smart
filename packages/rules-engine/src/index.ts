@@ -1,5 +1,6 @@
 export * from './types';
 export * from './dates';
+export * from './billing';
 export * from './limit';
 export * from './caps';
 export * from './offers';

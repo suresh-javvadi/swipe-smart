@@ -37,16 +37,28 @@ describe('CardsService', () => {
     cardPayment: Record<string, jest.Mock>;
     refund: Record<string, jest.Mock>;
     user: Record<string, jest.Mock>;
+    capGroup: Record<string, jest.Mock>;
+    rewardRule: Record<string, jest.Mock>;
+    offer: Record<string, jest.Mock>;
+    rewardAccrual: Record<string, jest.Mock>;
+    offerRedemption: Record<string, jest.Mock>;
+    merchant: Record<string, jest.Mock>;
   };
 
   beforeEach(async () => {
     prisma = {
       card: { create: jest.fn(), findMany: jest.fn(), updateMany: jest.fn(), findUniqueOrThrow: jest.fn(), findFirst: jest.fn(), deleteMany: jest.fn() },
-      cardProduct: { findUnique: jest.fn() },
+      cardProduct: { findUnique: jest.fn(), findUniqueOrThrow: jest.fn() },
       transaction: { findMany: jest.fn().mockResolvedValue([]), count: jest.fn().mockResolvedValue(0) },
       cardPayment: { findMany: jest.fn().mockResolvedValue([]), count: jest.fn().mockResolvedValue(0) },
       refund: { findMany: jest.fn().mockResolvedValue([]) },
       user: { findUniqueOrThrow: jest.fn().mockResolvedValue({ id: USER_ID, utilisationWarnPercent: WARN_PERCENT }) },
+      capGroup: { findMany: jest.fn().mockResolvedValue([]) },
+      rewardRule: { findMany: jest.fn().mockResolvedValue([]) },
+      offer: { findMany: jest.fn().mockResolvedValue([]) },
+      rewardAccrual: { findMany: jest.fn().mockResolvedValue([]) },
+      offerRedemption: { findMany: jest.fn().mockResolvedValue([]) },
+      merchant: { findMany: jest.fn().mockResolvedValue([]) },
     };
 
     const moduleRef = await Test.createTestingModule({
@@ -91,6 +103,20 @@ describe('CardsService', () => {
         service.create({ name: 'x', bank: 'x', creditLimitPaise: 1000, openingDate: '2026-01-01', billingDay: 1, dueDay: 1, productId: 'nope' }),
       ).rejects.toBeInstanceOf(BadRequestException);
       expect(prisma.card.create).not.toHaveBeenCalled();
+    });
+
+    it('creates the card linked to a valid productId', async () => {
+      prisma.cardProduct.findUnique.mockResolvedValue({ id: 'product-1', bank: 'SBI', name: 'SBI SimplyCLICK' });
+      prisma.card.create.mockResolvedValue(baseCardRow({ productId: 'product-1' }));
+
+      const result = await service.create({
+        name: 'My SimplyCLICK', bank: 'SBI', productId: 'product-1',
+        creditLimitPaise: 100_000_00, openingDate: '2026-01-01', billingDay: 5, dueDay: 20,
+      });
+
+      expect(prisma.cardProduct.findUnique).toHaveBeenCalledWith({ where: { id: 'product-1' } });
+      expect(prisma.card.create).toHaveBeenCalledWith({ data: expect.objectContaining({ productId: 'product-1' }) });
+      expect(result.productId).toBe('product-1');
     });
   });
 
@@ -164,6 +190,66 @@ describe('CardsService', () => {
       prisma.card.updateMany.mockResolvedValue({ count: 0 });
       await expect(service.update('someone-elses-card', { name: 'x' })).rejects.toBeInstanceOf(NotFoundException);
     });
+
+    it('links an existing card to a valid productId, validating only the product field', async () => {
+      prisma.cardProduct.findUnique.mockResolvedValue({ id: 'product-1', bank: 'SBI', name: 'SBI SimplyCLICK' });
+      prisma.card.updateMany.mockResolvedValue({ count: 1 });
+      prisma.card.findUniqueOrThrow.mockResolvedValue(baseCardRow({ productId: 'product-1' }));
+
+      const result = await service.update('card-1', { productId: 'product-1' });
+
+      expect(prisma.cardProduct.findUnique).toHaveBeenCalledWith({ where: { id: 'product-1' } });
+      expect(prisma.card.updateMany).toHaveBeenCalledWith({
+        where: { id: 'card-1', userId: USER_ID },
+        data: { productId: 'product-1' },
+      });
+      expect(result.productId).toBe('product-1');
+    });
+
+    it('rejects linking to a productId that does not exist, without touching the card', async () => {
+      prisma.cardProduct.findUnique.mockResolvedValue(null);
+      await expect(service.update('card-1', { productId: 'does-not-exist' })).rejects.toBeInstanceOf(BadRequestException);
+      expect(prisma.card.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('unlinks a card from its product when productId is explicitly set to null', async () => {
+      prisma.card.updateMany.mockResolvedValue({ count: 1 });
+      prisma.card.findUniqueOrThrow.mockResolvedValue(baseCardRow({ productId: null }));
+
+      const result = await service.update('card-1', { productId: null });
+
+      // null must not trigger assertProductExists (only a truthy id does).
+      expect(prisma.cardProduct.findUnique).not.toHaveBeenCalled();
+      expect(prisma.card.updateMany).toHaveBeenCalledWith({
+        where: { id: 'card-1', userId: USER_ID },
+        data: { productId: null },
+      });
+      expect(result.productId).toBeNull();
+    });
+
+    it('changes an already-linked card to a different valid product', async () => {
+      prisma.cardProduct.findUnique.mockResolvedValue({ id: 'product-2', bank: 'HDFC', name: 'HDFC MoneyBack+' });
+      prisma.card.updateMany.mockResolvedValue({ count: 1 });
+      prisma.card.findUniqueOrThrow.mockResolvedValue(baseCardRow({ productId: 'product-2' }));
+
+      const result = await service.update('card-1', { productId: 'product-2' });
+
+      expect(result.productId).toBe('product-2');
+    });
+
+    it('leaves other fields untouched when only productId changes', async () => {
+      prisma.cardProduct.findUnique.mockResolvedValue({ id: 'product-1' });
+      prisma.card.updateMany.mockResolvedValue({ count: 1 });
+      prisma.card.findUniqueOrThrow.mockResolvedValue(baseCardRow({ productId: 'product-1' }));
+
+      await service.update('card-1', { productId: 'product-1' });
+
+      // Only productId is in the data payload -- nothing else leaked in.
+      expect(prisma.card.updateMany).toHaveBeenCalledWith({
+        where: { id: 'card-1', userId: USER_ID },
+        data: { productId: 'product-1' },
+      });
+    });
   });
 
   describe('archive', () => {
@@ -224,6 +310,114 @@ describe('CardsService', () => {
         new Prisma.PrismaClientKnownRequestError('restricted', { code: 'P2003', clientVersion: '7.10.1' }),
       );
       await expect(service.remove('card-1')).rejects.toBeInstanceOf(ConflictException);
+    });
+  });
+
+  describe('due date (via create)', () => {
+    afterEach(() => jest.useRealTimers());
+
+    it('reports this month\'s bill and due dates, with days remaining, when both are still ahead', async () => {
+      jest.useFakeTimers().setSystemTime(new Date('2026-12-05T00:00:00.000Z'));
+      prisma.card.create.mockResolvedValue(baseCardRow({ billingDay: 5, dueDay: 20 }));
+
+      const result = await service.create({ name: 'x', bank: 'x', creditLimitPaise: 1000, openingDate: '2026-01-01', billingDay: 5, dueDay: 20 });
+
+      expect(result.nextBillDate).toBe('2026-12-05');
+      expect(result.daysUntilBill).toBe(0);
+      expect(result.nextDueDate).toBe('2026-12-20');
+      expect(result.daysUntilDue).toBe(15);
+    });
+
+    it('rolls over to next month once this month\'s due day has passed', async () => {
+      jest.useFakeTimers().setSystemTime(new Date('2026-12-21T00:00:00.000Z'));
+      prisma.card.create.mockResolvedValue(baseCardRow({ billingDay: 1, dueDay: 20 }));
+
+      const result = await service.create({ name: 'x', bank: 'x', creditLimitPaise: 1000, openingDate: '2026-01-01', billingDay: 1, dueDay: 20 });
+
+      expect(result.nextDueDate).toBe('2027-01-20');
+      expect(result.daysUntilDue).toBe(30);
+    });
+
+    it('computes the bill date and due date independently when dueDay falls earlier in the calendar than billingDay', async () => {
+      // A real example from this app: bill generates on the 21st, due on
+      // the 10th of the following month -- the due date must not be read
+      // as belonging to a bill that hasn't generated yet this cycle.
+      jest.useFakeTimers().setSystemTime(new Date('2026-12-29T00:00:00.000Z'));
+      prisma.card.create.mockResolvedValue(baseCardRow({ billingDay: 21, dueDay: 10 }));
+
+      const result = await service.create({ name: 'x', bank: 'x', creditLimitPaise: 1000, openingDate: '2026-01-01', billingDay: 21, dueDay: 10 });
+
+      expect(result.nextBillDate).toBe('2027-01-21'); // the 21st already passed this month
+      expect(result.nextDueDate).toBe('2027-01-10'); // the 10th already passed this month too
+      expect(result.daysUntilDue).toBe(12);
+    });
+  });
+
+  describe('getUsage', () => {
+    afterEach(() => jest.useRealTimers());
+
+    it('returns empty caps/offers for a card with no linked CardProduct', async () => {
+      prisma.card.findFirst.mockResolvedValue(baseCardRow({ productId: null }));
+
+      const result = await service.getUsage('card-1');
+
+      expect(result.productName).toBeNull();
+      expect(result.caps).toEqual([]);
+      expect(result.offers).toEqual([]);
+      expect(prisma.cardProduct.findUniqueOrThrow).not.toHaveBeenCalled();
+    });
+
+    it('throws NotFoundException for a card that does not exist or is not owned', async () => {
+      prisma.card.findFirst.mockResolvedValue(null);
+      await expect(service.getUsage('card-1')).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('computes cap usage (net of reversals) and offer usage (uses this month, expiry, upcoming) against real rows', async () => {
+      jest.useFakeTimers().setSystemTime(new Date('2026-12-15T00:00:00.000Z'));
+
+      prisma.card.findFirst.mockResolvedValue(baseCardRow({ productId: 'product-1' }));
+      prisma.cardProduct.findUniqueOrThrow.mockResolvedValue({ id: 'product-1', name: 'SBI SimplyCLICK', pointsUnitName: 'Reward Points' });
+      prisma.capGroup.findMany.mockResolvedValue([{ id: 'cap-1', productId: 'product-1', name: '10X monthly cap', limit: 10_000, unit: 'POINTS', period: 'CALENDAR_MONTH' }]);
+      prisma.rewardRule.findMany.mockResolvedValue([
+        {
+          id: 'rule-1', productId: 'product-1', kind: 'EARN', rewardType: 'POINTS', priority: 0,
+          merchantId: null, categoryId: null, channel: null, points: 10, cashbackBps: 0, perAmountPaise: 10000,
+          capGroupId: 'cap-1', afterCapPoints: 1, afterCapBps: 0,
+          validFrom: new Date('2026-01-01T00:00:00.000Z'), validTo: null,
+        },
+      ]);
+      prisma.offer.findMany.mockResolvedValue([
+        {
+          id: 'offer-1', productId: 'product-1', merchantId: 'merchant-1', title: 'Swiggy ₹120 off', discountType: 'FLAT',
+          discountValue: 12000, maxDiscountPaise: null, minSpendPaise: 50000, usesPerMonth: 2,
+          requiredPastSpendPaise: null, requiredPastMonths: null,
+          validFrom: new Date('2026-01-01T00:00:00.000Z'), validTo: new Date('2026-11-30T00:00:00.000Z'),
+        },
+      ]);
+      prisma.rewardAccrual.findMany.mockResolvedValue([
+        {
+          ruleId: 'rule-1', pointsEarned: 9_500, cashbackPaise: 0, reversedPointsEarned: 500, reversedCashbackPaise: 0,
+          transaction: { purchase: { date: new Date('2026-12-01T00:00:00.000Z') } },
+        },
+      ]);
+      prisma.offerRedemption.findMany.mockResolvedValue([
+        { offerId: 'offer-1', reversedAt: null, purchase: { date: new Date('2026-12-05T00:00:00.000Z') } },
+      ]);
+      prisma.merchant.findMany.mockResolvedValue([{ id: 'merchant-1', name: 'Swiggy' }]);
+
+      const result = await service.getUsage('card-1');
+
+      expect(result.productName).toBe('SBI SimplyCLICK');
+      expect(result.caps).toEqual([
+        { capGroupId: 'cap-1', name: '10X monthly cap', unit: 'POINTS', period: 'CALENDAR_MONTH', limit: 10_000, used: 9_000, remaining: 1_000 },
+      ]);
+      expect(result.offers).toEqual([
+        {
+          offerId: 'offer-1', title: 'Swiggy ₹120 off', merchantName: 'Swiggy',
+          validFrom: '2026-01-01', validTo: '2026-11-30', isExpired: true, isUpcoming: false,
+          usesPerMonth: 2, usesThisMonth: 1, usesRemaining: 1,
+        },
+      ]);
     });
   });
 });

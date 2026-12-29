@@ -1,10 +1,23 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { CardForm } from './CardForm';
+import { CardUsagePanel } from './CardUsagePanel';
 import { formatPaiseAsRupees } from './money';
-import { useArchiveCardMutation, useCreateCardMutation, useListCardsQuery, useUpdateCardMutation } from './cardsApi';
-import type { Card, CreateCardInput } from './types';
+import {
+  useArchiveCardMutation,
+  useCreateCardMutation,
+  useListCardProductsQuery,
+  useListCardsQuery,
+  useUpdateCardMutation,
+} from './cardsApi';
+import type { Card, CreateCardInput, UpdateCardInput } from './types';
 
 type Panel = { mode: 'closed' } | { mode: 'create' } | { mode: 'edit'; card: Card };
+
+function formatRelativeDay(date: string, daysUntil: number, verb: 'generates' | 'due'): string {
+  if (daysUntil === 0) return `${verb === 'due' ? 'Due' : 'Bill generates'} today (${date})`;
+  if (daysUntil === 1) return `${verb === 'due' ? 'Due' : 'Bill generates'} tomorrow (${date})`;
+  return `${verb === 'due' ? 'Due' : 'Bill generates'} in ${daysUntil} days (${date})`;
+}
 
 function errorMessage(err: unknown): string {
   if (err && typeof err === 'object' && 'data' in err) {
@@ -24,10 +37,13 @@ export function CardsPage() {
   const [createCard, { isLoading: creating }] = useCreateCardMutation();
   const [updateCard, { isLoading: updating }] = useUpdateCardMutation();
   const [archiveCard, { isLoading: archiving }] = useArchiveCardMutation();
+  const { data: products } = useListCardProductsQuery();
+  const productNameById = useMemo(() => new Map((products ?? []).map((p) => [p.id, `${p.bank} — ${p.name}`])), [products]);
 
   const [panel, setPanel] = useState<Panel>({ mode: 'closed' });
   const [formError, setFormError] = useState<string | null>(null);
   const [archiveError, setArchiveError] = useState<string | null>(null);
+  const [expandedUsageCardId, setExpandedUsageCardId] = useState<string | null>(null);
 
   async function handleCreate(input: CreateCardInput) {
     setFormError(null);
@@ -39,7 +55,7 @@ export function CardsPage() {
     }
   }
 
-  async function handleUpdate(id: string, input: CreateCardInput) {
+  async function handleUpdate(id: string, input: UpdateCardInput) {
     setFormError(null);
     try {
       await updateCard({ id, body: input }).unwrap();
@@ -77,7 +93,7 @@ export function CardsPage() {
 
       {panel.mode === 'create' && (
         <CardForm
-          onSubmit={handleCreate}
+          onSubmit={(input) => handleCreate(input as CreateCardInput)}
           onCancel={() => setPanel({ mode: 'closed' })}
           submitting={creating}
           serverError={formError}
@@ -112,35 +128,52 @@ export function CardsPage() {
 
       {!isLoading && !isError && cards && cards.length > 0 && (
         <ul className="card-list" aria-busy={isFetching}>
-          {cards.map((card) => (
-            <li key={card.id} className={`card-row${card.archivedAt ? ' card-row-archived' : ''}`}>
-              <div className="card-row-main">
-                <strong>{card.name}</strong>
-                <span className="card-row-bank">{card.bank}</span>
-                {card.archivedAt && <span className="badge">Archived</span>}
-              </div>
-              <div className="card-row-numbers">
-                <span>Limit: {formatPaiseAsRupees(card.creditLimitPaise)}</span>
-                <span>Outstanding: {formatPaiseAsRupees(card.outstandingPaise)}</span>
-                <span>Available: {formatPaiseAsRupees(card.availableCreditPaise)}</span>
-                <span className={card.isOverWarning ? 'utilisation-warning' : undefined}>
-                  Utilisation: {card.utilisationPercent}%{card.isOverWarning ? ' ⚠' : ''}
-                </span>
-              </div>
-              <div className="card-row-actions">
-                {!card.archivedAt && (
-                  <>
-                    <button type="button" onClick={() => { setFormError(null); setPanel({ mode: 'edit', card }); }}>
-                      Edit
+          {cards.map((card) => {
+            const usageExpanded = expandedUsageCardId === card.id;
+            return (
+              <li key={card.id} className={`card-row-container${card.archivedAt ? ' card-row-archived' : ''}`}>
+                <div className="card-row">
+                  <div className="card-row-main">
+                    <strong>{card.name}</strong>
+                    <span className="card-row-bank">{card.bank}</span>
+                    {card.productId && (
+                      <span className="badge badge-product">{productNameById.get(card.productId) ?? 'Linked product'}</span>
+                    )}
+                    {card.archivedAt && <span className="badge">Archived</span>}
+                  </div>
+                  <div className="card-row-numbers">
+                    <span>Limit: {formatPaiseAsRupees(card.creditLimitPaise)}</span>
+                    <span>Outstanding: {formatPaiseAsRupees(card.outstandingPaise)}</span>
+                    <span>Available: {formatPaiseAsRupees(card.availableCreditPaise)}</span>
+                    <span className={card.isOverWarning ? 'utilisation-warning' : undefined}>
+                      Utilisation: {card.utilisationPercent}%{card.isOverWarning ? ' ⚠' : ''}
+                    </span>
+                    <span>{formatRelativeDay(card.nextBillDate, card.daysUntilBill, 'generates')}</span>
+                    <span className={card.daysUntilDue <= 3 ? 'due-date-warning' : undefined}>
+                      {formatRelativeDay(card.nextDueDate, card.daysUntilDue, 'due')}
+                      {card.daysUntilDue <= 3 ? ' ⚠' : ''}
+                    </span>
+                  </div>
+                  <div className="card-row-actions">
+                    <button type="button" onClick={() => setExpandedUsageCardId(usageExpanded ? null : card.id)}>
+                      {usageExpanded ? 'Hide usage' : 'Usage'}
                     </button>
-                    <button type="button" onClick={() => handleArchive(card.id)} disabled={archiving}>
-                      Archive
-                    </button>
-                  </>
-                )}
-              </div>
-            </li>
-          ))}
+                    {!card.archivedAt && (
+                      <>
+                        <button type="button" onClick={() => { setFormError(null); setPanel({ mode: 'edit', card }); }}>
+                          Edit
+                        </button>
+                        <button type="button" onClick={() => handleArchive(card.id)} disabled={archiving}>
+                          Archive
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+                {usageExpanded && <CardUsagePanel cardId={card.id} />}
+              </li>
+            );
+          })}
         </ul>
       )}
     </section>

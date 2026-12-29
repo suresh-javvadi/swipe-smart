@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { toIsoDate } from '@swipe-smart/rules-engine';
+import { capRemaining, capUsed, daysUntilDue, nextDueDate, toIsoDate, usesThisMonth, type RewardRuleInput } from '@swipe-smart/rules-engine';
 import type { Card } from '../generated/prisma/client';
 import { Prisma } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -24,6 +24,42 @@ export interface CardWithFinancials {
   availableCreditPaise: number;
   utilisationPercent: number;
   isOverWarning: boolean;
+  nextBillDate: string;
+  daysUntilBill: number;
+  nextDueDate: string;
+  daysUntilDue: number;
+}
+
+export interface CardCapUsage {
+  capGroupId: string;
+  name: string;
+  unit: 'POINTS' | 'PAISE';
+  period: 'CALENDAR_MONTH' | 'STATEMENT_CYCLE';
+  limit: number;
+  used: number;
+  remaining: number;
+}
+
+export interface CardOfferUsage {
+  offerId: string;
+  title: string;
+  merchantName: string;
+  validFrom: string;
+  validTo: string | null;
+  isExpired: boolean;
+  isUpcoming: boolean;
+  usesPerMonth: number | null;
+  usesThisMonth: number;
+  usesRemaining: number | null;
+}
+
+export interface CardUsage {
+  cardId: string;
+  productName: string | null;
+  pointsUnitName: string | null;
+  asOfDate: string;
+  caps: CardCapUsage[];
+  offers: CardOfferUsage[];
 }
 
 @Injectable()
@@ -138,6 +174,67 @@ export class CardsService {
     }
   }
 
+  /**
+   * Reward-cap and offer-use tracking for one card, as of today.
+   * Deliberately recomputes everything from real rows via
+   * TransactionsService.buildCardEvaluationInput -- the same data the
+   * best-card recommendation (PurchasesService) already relies on -- and
+   * caps.ts/offers.ts's own capUsed()/usesThisMonth(), per CLAUDE.md's
+   * "do not store cap remaining" rule. A card with no linked CardProduct
+   * has nothing to track and returns empty caps/offers, not an error.
+   */
+  async getUsage(id: string): Promise<CardUsage> {
+    const userId = await this.currentUser.getCurrentUserId();
+    const card = await this.prisma.card.findFirst({ where: { id, userId } });
+    if (!card) throw new NotFoundException('Card not found');
+
+    if (!card.productId) {
+      return { cardId: card.id, productName: null, pointsUnitName: null, asOfDate: toIsoDate(new Date()), caps: [], offers: [] };
+    }
+
+    const product = await this.prisma.cardProduct.findUniqueOrThrow({ where: { id: card.productId } });
+    const asOfDate = toIsoDate(new Date());
+    const input = await this.transactions.buildCardEvaluationInput(card, asOfDate);
+
+    const capGroupRows = await this.prisma.capGroup.findMany({ where: { productId: card.productId } });
+    const capNameById = new Map(capGroupRows.map((g) => [g.id, g.name]));
+    const rulesById = new Map<string, RewardRuleInput>(input.rules.map((r) => [r.id, r]));
+    const caps: CardCapUsage[] = input.capGroups.map((group) => {
+      const used = capUsed(input.accruals, rulesById, group, card.id, asOfDate);
+      return {
+        capGroupId: group.id,
+        name: capNameById.get(group.id) ?? 'Reward cap',
+        unit: group.unit,
+        period: group.period,
+        limit: group.limit,
+        used,
+        remaining: capRemaining(group, used),
+      };
+    });
+
+    const merchantIds = [...new Set(input.offers.map((o) => o.merchantId))];
+    const merchants = merchantIds.length ? await this.prisma.merchant.findMany({ where: { id: { in: merchantIds } } }) : [];
+    const merchantNameById = new Map(merchants.map((m) => [m.id, m.name]));
+
+    const offers: CardOfferUsage[] = input.offers.map((offer) => {
+      const used = usesThisMonth(offer, input.redemptions, asOfDate);
+      return {
+        offerId: offer.id,
+        title: offer.title,
+        merchantName: merchantNameById.get(offer.merchantId) ?? 'Unknown merchant',
+        validFrom: offer.validFrom,
+        validTo: offer.validTo,
+        isExpired: offer.validTo !== null && offer.validTo < asOfDate,
+        isUpcoming: offer.validFrom > asOfDate,
+        usesPerMonth: offer.usesPerMonth,
+        usesThisMonth: used,
+        usesRemaining: offer.usesPerMonth !== null ? Math.max(0, offer.usesPerMonth - used) : null,
+      };
+    });
+
+    return { cardId: card.id, productName: product.name, pointsUnitName: product.pointsUnitName, asOfDate, caps, offers };
+  }
+
   private async assertProductExists(productId: string): Promise<void> {
     const product = await this.prisma.cardProduct.findUnique({ where: { id: productId } });
     if (!product) throw new BadRequestException(`No card product with id "${productId}"`);
@@ -153,6 +250,17 @@ export class CardsService {
   private async withFinancials(card: Card, userId: string): Promise<CardWithFinancials> {
     const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userId } });
     const financials = await this.transactions.computeCardFinancials(card, user.utilisationWarnPercent);
+    const asOfDate = toIsoDate(new Date());
+
+    // Shown as two separate milestones, not one: the bill for the
+    // current cycle generates on billingDay, and the due date (dueDay)
+    // is a property of that statement, not of "today" -- each computed
+    // independently against asOfDate so a dueDay that falls earlier in
+    // the calendar than billingDay (e.g. bill on the 21st, due on the
+    // 10th of the following month) isn't misread as belonging to a bill
+    // that hasn't generated yet.
+    const billDate = nextDueDate(card.billingDay, asOfDate);
+    const dueDate = nextDueDate(card.dueDay, asOfDate);
 
     return {
       id: card.id,
@@ -167,6 +275,10 @@ export class CardsService {
       dueDay: card.dueDay,
       archivedAt: card.archivedAt ? card.archivedAt.toISOString() : null,
       ...financials,
+      nextBillDate: billDate,
+      daysUntilBill: daysUntilDue(asOfDate, billDate),
+      nextDueDate: dueDate,
+      daysUntilDue: daysUntilDue(asOfDate, dueDate),
     };
   }
 }
