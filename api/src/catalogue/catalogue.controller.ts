@@ -1,11 +1,17 @@
-import { Controller, Get } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Post } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { CreateCategoryDto } from './dto/create-category.dto';
+import { CreateMerchantDto } from './dto/create-merchant.dto';
 
 /**
- * Read-only exposure of the Category/Merchant/CardProduct catalogue so
- * the frontend can offer name-based pickers instead of raw ids. No
- * mutation endpoints -- the catalogue itself is only ever changed by
- * prisma/seed.ts.
+ * Exposure of the Category/Merchant/CardProduct catalogue so the frontend
+ * can offer name-based pickers instead of raw ids. The catalogue is
+ * mostly maintained by prisma/seed.ts, but a user may need a merchant or
+ * category that isn't seeded yet -- POST /categories and POST /merchants
+ * let the purchase form add one on the fly. Both are idempotent by name
+ * (case-insensitive): posting a name that already exists returns the
+ * existing row instead of erroring or creating a duplicate, since
+ * Category.name/Merchant.name are globally shared, not per-user.
  */
 @Controller()
 export class CatalogueController {
@@ -16,11 +22,40 @@ export class CatalogueController {
     return this.prisma.category.findMany({ select: { id: true, name: true }, orderBy: { name: 'asc' } });
   }
 
+  @Post('categories')
+  async createCategory(@Body() dto: CreateCategoryDto) {
+    const name = dto.name.trim();
+    const existing = await this.prisma.category.findFirst({
+      where: { name: { equals: name, mode: 'insensitive' } },
+      select: { id: true, name: true },
+    });
+    if (existing) return existing;
+    return this.prisma.category.create({ data: { name }, select: { id: true, name: true } });
+  }
+
   @Get('merchants')
   listMerchants() {
     return this.prisma.merchant.findMany({
       select: { id: true, name: true, defaultCategoryId: true },
       orderBy: { name: 'asc' },
+    });
+  }
+
+  @Post('merchants')
+  async createMerchant(@Body() dto: CreateMerchantDto) {
+    const category = await this.prisma.category.findUnique({ where: { id: dto.defaultCategoryId } });
+    if (!category) throw new BadRequestException('defaultCategoryId does not refer to a real category');
+
+    const name = dto.name.trim();
+    const existing = await this.prisma.merchant.findFirst({
+      where: { name: { equals: name, mode: 'insensitive' } },
+      select: { id: true, name: true, defaultCategoryId: true },
+    });
+    if (existing) return existing;
+
+    return this.prisma.merchant.create({
+      data: { name, defaultCategoryId: dto.defaultCategoryId },
+      select: { id: true, name: true, defaultCategoryId: true },
     });
   }
 

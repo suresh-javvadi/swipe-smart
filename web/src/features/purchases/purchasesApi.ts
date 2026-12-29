@@ -28,9 +28,19 @@ export const purchasesApi = api.injectEndpoints({
     }),
     listCategories: builder.query<Category[], void>({
       query: () => '/categories',
+      providesTags: ['Category'],
+    }),
+    createCategory: builder.mutation<Category, { name: string }>({
+      query: (body) => ({ url: '/categories', method: 'POST', body }),
+      invalidatesTags: ['Category'],
     }),
     listMerchants: builder.query<Merchant[], void>({
       query: () => '/merchants',
+      providesTags: ['Merchant'],
+    }),
+    createMerchant: builder.mutation<Merchant, { name: string; defaultCategoryId: string }>({
+      query: (body) => ({ url: '/merchants', method: 'POST', body }),
+      invalidatesTags: ['Merchant'],
     }),
   }),
 });
@@ -42,5 +52,7 @@ export const {
   useDeletePurchaseMutation,
   useRecommendPurchaseMutation,
   useListCategoriesQuery,
+  useCreateCategoryMutation,
   useListMerchantsQuery,
+  useCreateMerchantMutation,
 } = purchasesApi;

@@ -1,4 +1,6 @@
 import { useMemo, useState } from 'react';
+import { PencilIcon, TrashIcon } from '../../components/icons';
+import { Button, Card, EmptyState, ErrorState, InlineError, ListSkeleton, PageHeader } from '../../components/ui';
 import { useListCardsQuery } from '../cards/cardsApi';
 import { formatPaiseAsRupees } from '../cards/money';
 import { CardPaymentForm } from './CardPaymentForm';
@@ -65,63 +67,67 @@ export function CardPaymentsPage() {
   const editingPayment: CardPayment | undefined = payments?.find((p) => p.id === editingId);
 
   return (
-    <section className="purchases-page">
-      <header className="cards-page-header">
-        <h2>Card payments</h2>
-      </header>
+    <section className="flex flex-col gap-5">
+      <PageHeader title="Card payments" />
 
-      {editingId && editingPayment ? (
-        <CardPaymentForm
-          cards={cards ?? []}
-          initial={editingPayment}
-          onSubmit={(input) => handleUpdate(editingId, input as { amountPaise: number; date: string })}
-          onCancel={() => { setFormError(null); setEditingId(null); }}
-          submitting={updating}
-          serverError={formError}
-        />
-      ) : (
-        <CardPaymentForm
-          cards={cards ?? []}
-          onSubmit={(input) => handleCreate(input as { cardId: string; amountPaise: number; date: string })}
-          submitting={creating}
-          serverError={formError}
-        />
-      )}
+      <Card className="p-4 sm:p-6">
+        {editingId && editingPayment ? (
+          <CardPaymentForm
+            cards={cards ?? []}
+            initial={editingPayment}
+            onSubmit={(input) => handleUpdate(editingId, input as { amountPaise: number; date: string })}
+            onCancel={() => {
+              setFormError(null);
+              setEditingId(null);
+            }}
+            submitting={updating}
+            serverError={formError}
+          />
+        ) : (
+          <CardPaymentForm
+            cards={cards ?? []}
+            onSubmit={(input) => handleCreate(input as { cardId: string; amountPaise: number; date: string })}
+            submitting={creating}
+            serverError={formError}
+          />
+        )}
+      </Card>
 
-      {deleteError && <p className="form-error" role="alert">{deleteError}</p>}
+      {deleteError && <InlineError message={deleteError} />}
 
-      {isLoading && <p className="status-message">Loading payments…</p>}
+      {isLoading && <ListSkeleton rows={2} />}
 
-      {isError && !isLoading && (
-        <div className="status-message status-error" role="alert">
-          <p>Couldn't load payments: {errorMessage(error)}</p>
-          <button type="button" onClick={() => refetch()}>
-            Retry
-          </button>
-        </div>
-      )}
+      {isError && !isLoading && <ErrorState message={`Couldn't load payments: ${errorMessage(error)}`} onRetry={refetch} />}
 
-      {!isLoading && !isError && payments && payments.length === 0 && <p className="status-message">No payments recorded yet.</p>}
+      {!isLoading && !isError && payments && payments.length === 0 && <EmptyState title="No payments recorded yet" />}
 
       {!isLoading && !isError && payments && payments.length > 0 && (
-        <ul className="purchase-list">
+        <ul className="flex flex-col gap-3">
           {payments.map((payment) => (
-            <li key={payment.id} className="purchase-row">
-              <div className="purchase-row-main">
-                <strong>{cardNameById.get(payment.cardId) ?? 'Unknown card'}</strong>
-                <span className="card-row-bank">{payment.date}</span>
-              </div>
-              <div className="purchase-legs">
-                <span className="purchase-total">{formatPaiseAsRupees(payment.amountPaise)}</span>
-              </div>
-              <div className="card-row-actions">
-                <button type="button" onClick={() => { setFormError(null); setEditingId(payment.id); }}>
-                  Edit
-                </button>
-                <button type="button" onClick={() => handleDelete(payment.id)} disabled={deletingId === payment.id}>
-                  {deletingId === payment.id ? 'Deleting…' : 'Delete'}
-                </button>
-              </div>
+            <li key={payment.id}>
+              <Card className="flex flex-wrap items-center justify-between gap-3 p-4">
+                <div>
+                  <strong className="text-sm font-semibold text-slate-900">{cardNameById.get(payment.cardId) ?? 'Unknown card'}</strong>
+                  <p className="text-xs text-slate-500">{payment.date}</p>
+                </div>
+                <span className="text-sm font-semibold text-slate-900">{formatPaiseAsRupees(payment.amountPaise)}</span>
+                <div className="flex gap-2">
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      setFormError(null);
+                      setEditingId(payment.id);
+                    }}
+                  >
+                    <PencilIcon className="h-3.5 w-3.5" />
+                    Edit
+                  </Button>
+                  <Button variant="danger" size="sm" onClick={() => handleDelete(payment.id)} disabled={deletingId === payment.id}>
+                    <TrashIcon className="h-3.5 w-3.5" />
+                    {deletingId === payment.id ? 'Deleting…' : 'Delete'}
+                  </Button>
+                </div>
+              </Card>
             </li>
           ))}
         </ul>

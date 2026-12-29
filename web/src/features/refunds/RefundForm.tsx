@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Button, Field, Input, InlineError, Select } from '../../components/ui';
 import { paiseToRupeesString, rupeesStringToPaise, formatPaiseAsRupees } from '../cards/money';
 import type { Purchase } from '../purchases/types';
 
@@ -77,43 +78,37 @@ export function RefundForm({ legs, onSubmit, submitting, serverError }: RefundFo
   }
 
   return (
-    <form className="purchase-form" onSubmit={handleSubmit} noValidate>
-      <div className="field">
-        <label htmlFor="refundLeg">Purchase to refund</label>
+    <form className="flex flex-col gap-4" onSubmit={handleSubmit} noValidate>
+      <Field label="Purchase to refund" htmlFor="refundLeg" error={errors.transactionId}>
         {legs.length === 0 ? (
-          <p className="status-message">No refundable purchases -- every charge is either fully refunded already or you have none yet.</p>
+          <p className="text-sm text-slate-500">No refundable purchases -- every charge is either fully refunded already or you have none yet.</p>
         ) : (
-          <select id="refundLeg" value={transactionId} onChange={(e) => handleSelectLeg(e.target.value)}>
+          <Select id="refundLeg" value={transactionId} onChange={(e) => handleSelectLeg(e.target.value)}>
             <option value="">Select a purchase…</option>
             {legs.map((leg) => (
               <option key={leg.transactionId} value={leg.transactionId}>
                 {leg.date} · {leg.merchantLabel} · {leg.cardName} ({leg.bank}) · remaining {formatPaiseAsRupees(leg.remainingPaise)}
               </option>
             ))}
-          </select>
+          </Select>
         )}
-        {errors.transactionId && <p className="field-error">{errors.transactionId}</p>}
+      </Field>
+
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <Field label="Refund amount (Rs)" htmlFor="refundAmount" error={errors.amount}>
+          <Input id="refundAmount" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />
+        </Field>
+        <Field label="Refund date" htmlFor="refundDate" error={errors.date}>
+          <Input id="refundDate" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+        </Field>
       </div>
 
-      <div className="field-row">
-        <div className="field">
-          <label htmlFor="refundAmount">Refund amount (Rs)</label>
-          <input id="refundAmount" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />
-          {errors.amount && <p className="field-error">{errors.amount}</p>}
-        </div>
-        <div className="field">
-          <label htmlFor="refundDate">Refund date</label>
-          <input id="refundDate" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
-          {errors.date && <p className="field-error">{errors.date}</p>}
-        </div>
-      </div>
+      {serverError && <InlineError message={serverError} />}
 
-      {serverError && <p className="form-error" role="alert">{serverError}</p>}
-
-      <div className="form-actions">
-        <button type="submit" disabled={submitting || legs.length === 0}>
+      <div className="pt-1">
+        <Button type="submit" variant="primary" disabled={submitting || legs.length === 0}>
           {submitting ? 'Recording…' : 'Record refund'}
-        </button>
+        </Button>
       </div>
     </form>
   );

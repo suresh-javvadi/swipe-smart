@@ -1,3 +1,4 @@
+import { Badge, ErrorState, ProgressBar } from '../../components/ui';
 import { useGetCardUsageQuery } from './cardsApi';
 
 function errorMessage(err: unknown): string {
@@ -19,48 +20,37 @@ function formatCapValue(value: number, unit: 'POINTS' | 'PAISE'): string {
 export function CardUsagePanel({ cardId }: { cardId: string }) {
   const { data, isLoading, isError, error, refetch } = useGetCardUsageQuery(cardId);
 
-  if (isLoading) return <p className="status-message">Loading usage…</p>;
+  if (isLoading) return <p className="text-sm text-slate-500">Loading usage…</p>;
 
-  if (isError) {
-    return (
-      <div className="status-message status-error" role="alert">
-        <p>{errorMessage(error)}</p>
-        <button type="button" onClick={() => refetch()}>
-          Retry
-        </button>
-      </div>
-    );
-  }
+  if (isError) return <ErrorState message={errorMessage(error)} onRetry={refetch} />;
 
   if (!data) return null;
 
   if (!data.productName) {
-    return <p className="status-message">This card isn't linked to a bank product, so there are no reward caps or offers to track.</p>;
+    return <p className="text-sm text-slate-500">This card isn't linked to a bank product, so there are no reward caps or offers to track.</p>;
   }
 
   return (
-    <div className="usage-panel">
-      <p className="usage-panel-product">{data.productName}</p>
+    <div className="flex flex-col gap-5">
+      <p className="text-sm font-semibold text-slate-800">{data.productName}</p>
 
-      <div className="usage-section">
-        <h4>Reward caps this month</h4>
-        {data.caps.length === 0 && <p className="status-message">No reward caps on this card.</p>}
+      <div className="flex flex-col gap-3">
+        <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Reward caps this month</h4>
+        {data.caps.length === 0 && <p className="text-sm text-slate-500">No reward caps on this card.</p>}
         {data.caps.length > 0 && (
-          <ul className="usage-list">
+          <ul className="flex flex-col gap-3">
             {data.caps.map((cap) => {
               const percentUsed = cap.limit > 0 ? Math.min(100, Math.round((cap.used / cap.limit) * 100)) : 0;
               return (
-                <li key={cap.capGroupId} className="usage-row">
-                  <div className="usage-row-main">
-                    <strong>{cap.name}</strong>
-                    <span>
+                <li key={cap.capGroupId} className="flex flex-col gap-1.5 rounded-lg bg-white p-3 shadow-sm">
+                  <div className="flex flex-wrap items-baseline justify-between gap-1">
+                    <strong className="text-sm text-slate-800">{cap.name}</strong>
+                    <span className="text-xs text-slate-500">
                       {formatCapValue(cap.used, cap.unit)} of {formatCapValue(cap.limit, cap.unit)} used
                     </span>
                   </div>
-                  <div className="usage-bar" aria-hidden="true">
-                    <div className={`usage-bar-fill${percentUsed >= 100 ? ' usage-bar-full' : ''}`} style={{ width: `${percentUsed}%` }} />
-                  </div>
-                  <span className="usage-remaining">{formatCapValue(cap.remaining, cap.unit)} remaining</span>
+                  <ProgressBar percent={percentUsed} full={percentUsed >= 100} />
+                  <span className="text-xs text-slate-500">{formatCapValue(cap.remaining, cap.unit)} remaining</span>
                 </li>
               );
             })}
@@ -68,20 +58,20 @@ export function CardUsagePanel({ cardId }: { cardId: string }) {
         )}
       </div>
 
-      <div className="usage-section">
-        <h4>Offers</h4>
-        {data.offers.length === 0 && <p className="status-message">No offers on this card.</p>}
+      <div className="flex flex-col gap-3">
+        <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Offers</h4>
+        {data.offers.length === 0 && <p className="text-sm text-slate-500">No offers on this card.</p>}
         {data.offers.length > 0 && (
-          <ul className="usage-list">
+          <ul className="flex flex-col gap-3">
             {data.offers.map((offer) => (
-              <li key={offer.offerId} className="usage-row">
-                <div className="usage-row-main">
-                  <strong>{offer.title}</strong>
-                  <span className="card-row-bank">{offer.merchantName}</span>
-                  {offer.isExpired && <span className="badge badge-muted">Expired</span>}
-                  {offer.isUpcoming && <span className="badge badge-muted">Not yet valid</span>}
+              <li key={offer.offerId} className="flex flex-col gap-1 rounded-lg bg-white p-3 shadow-sm">
+                <div className="flex flex-wrap items-center gap-2">
+                  <strong className="text-sm text-slate-800">{offer.title}</strong>
+                  <span className="text-xs text-slate-500">{offer.merchantName}</span>
+                  {offer.isExpired && <Badge>Expired</Badge>}
+                  {offer.isUpcoming && <Badge>Not yet valid</Badge>}
                 </div>
-                <span>
+                <span className="text-xs text-slate-500">
                   {offer.usesPerMonth === null
                     ? 'Unlimited uses this month'
                     : `${offer.usesThisMonth} of ${offer.usesPerMonth} uses this month (${offer.usesRemaining} left)`}

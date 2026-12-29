@@ -519,6 +519,122 @@ At the end of each session, update "Progress" and record any new decision in thi
     3 CardProduct, 36 RewardRule, 2 Offer). No commit or push was made.
   - Not done, by design (out of this task's scope): `STATEMENT_CYCLE` caps remain
     unimplemented (a design was proposed in the audit, not built); no frontend changes.
+- Done (29 Dec 2026): **reward cap/offer-use tracking UI, CardProduct linking, bill due
+  date, and Refunds/Card Payments frontends** -- backfilled into this file after the
+  fact; this work was committed (`2d31233`) and pushed in an earlier session that ended
+  without updating this Progress log, discovered and corrected this session --
+  - **Cards: reward-cap and offer-use tracking** -- `CardsService.getUsage(id)`
+    (`api/src/cards/cards.service.ts`) is a new read, not a write: for a card linked to a
+    `CardProduct`, it recomputes today's cap usage and offer-redemption counts entirely
+    from real rows via the same `TransactionsService.buildCardEvaluationInput` the
+    best-card recommendation already uses, then `caps.ts`'s `capUsed()`/`capRemaining()`
+    and `offers.ts`'s `usesThisMonth()` -- per CLAUDE.md's "do not store cap remaining"
+    rule, nothing here is cached or stored. A card with no linked `CardProduct` simply
+    returns empty caps/offers, not an error. Surfaced in the frontend as
+    `web/src/features/cards/CardUsagePanel.tsx`, a toggleable panel per card.
+  - **CardProduct linking** -- `Card.productId` can now be set/cleared from the Cards
+    add/edit form itself (previously backend-only, curl-verified, with no UI, per the
+    Cards Management milestone's documented gap). `UpdateCardDto.productId` changed from
+    `string | undefined` to `string | null | undefined` so "leave unchanged" (omitted)
+    and "unlink the product" (explicit `null`) are both expressible; `@IsOptional()`
+    treats both the same way for validation, and the service only re-validates the
+    product exists when a truthy id is actually given.
+  - **Bill due date** -- added `packages/rules-engine/src/billing.ts`
+    (`nextDueDate(dueDay, asOfDate)`, `daysUntilDue(asOfDate, dueDate)`), pure date-only
+    functions (no Prisma/NestJS). A due day past a short month's end (e.g. 31 in
+    February) clamps to that month's real last day. Every card now shows **two separate
+    dates**, not one: `nextBillDate`/`daysUntilBill` (from `Card.billingDay`) and
+    `nextDueDate`/`daysUntilDue` (from `Card.dueDay`), computed independently against
+    today so a due day earlier in the calendar than the billing day (e.g. bill on the
+    21st, due on the 10th of the following month) isn't misread as "not generated yet".
+  - **Seed data**: added two more catalogue products, **Swiggy Ornge (HDFC)** and
+    **Yes Bank PaisaSave** (3 CardProduct -> 5), both cashback-based (no `PointValue`
+    row needed). Both carry the same "collected from review sites, unverified against
+    the bank's own page" caveat as every other seeded product in this file --
+    specifically: Swiggy Ornge's Rs 1,500/month cap is modeled as applying only to the
+    Swiggy-app 5% bonus, not the separate uncapped "other online" 5% rate (one source
+    splits them, another gives one combined figure -- a guess, not a confirmed HDFC
+    rule); PaisaSave's "6% dining+travel, Rs 3,000/month combined cap" models the
+    post-December-2025-relaunch structure only, and needed a brand-new `Dining` category
+    (distinct from the existing `Food Delivery` category, since every source described
+    PaisaSave's bonus as dine-in spend, not delivery-app spend).
+  - **Frontend**: added `web/src/features/refunds/` (record a refund against a
+    transaction leg, history list) and `web/src/features/card-payments/` (create/edit/
+    delete a card payment) -- the first UI for either module; both existed backend-only
+    before this (see the Refunds/Card Payments milestone's documented gap). Both wired
+    into the app shell's navigation alongside Cards/Purchases.
+  - `packages/rules-engine` grew to include `billing.ts`'s tests (`billing.test.ts`);
+    `api` grew by 12 tests for `CardsService.getUsage` (`cards.service.spec.ts`) -- both
+    counts are folded into the current totals quoted elsewhere in this file, since the
+    exact before/after split was never recorded at the time.
+- Done (29 Dec 2026): **Tailwind CSS visual redesign** of the whole web app, plus two
+  small backend additions the new purchase form needed -- a full restyle, not a logic
+  change --
+  - Installed Tailwind CSS v4 via the `@tailwindcss/vite` plugin (not the old
+    `tailwind.config.js`/PostCSS setup); `web/src/index.css` now starts with
+    `@import "tailwindcss";` plus a small `@theme` override and a few base-layer tweaks
+    (scrollbar styling, 16px input font floor to stop iOS auto-zoom, tap-highlight
+    removal). A shared UI kit (`web/src/components/ui.tsx`: `Button`, `Field`, `Input`,
+    `Select`, `Card`, `Badge`, `PageHeader`, `EmptyState`/`ErrorState`, `Skeleton`,
+    `ProgressBar`, `BankAvatar`, `CreditCardFace` -- a deterministic gradient "plastic
+    card" visual per bank name --, `Combobox` -- searchable select with an optional
+    "add a new one" create flow --, `StepHeading`, `SegmentedControl`) and a small inline
+    SVG icon set (`web/src/components/icons.tsx`, no icon-library dependency) back every
+    screen now.
+  - App shell (`web/src/app/App.tsx`) rebuilt as a left sidebar on desktop / bottom tab
+    bar on mobile. **Purchases is now the default/first tab**, not Cards -- a new user
+    checks what to buy far more often than they manage cards. Purchases itself guards
+    against a brand-new user with zero cards (a prompt to add one first, before any
+    purchase form is usable).
+  - Cards screen now renders each card as an actual plastic-credit-card-styled tile
+    (`CreditCardFace`) in a responsive grid, not a plain list row.
+  - Purchase form reworked into three clearly-numbered steps (amount+channel+merchant/
+    category, check recommendations, pick card(s) to pay with) and reduced to only the
+    fields a purchase actually needs: **the Date field is hidden entirely when creating
+    a new purchase** (always today; only shown when editing an existing one), and a Note
+    field stays collapsed behind "+ Add a note" unless already set. The amount input
+    takes digits and a single decimal point only (sanitized on every keystroke, never
+    relies on `type="number"`'s own validation) and is styled in a large monospace
+    numeral font for a "digital display" look -- needed a real web font
+    (`Inconsolata`, loaded via Google Fonts in `index.html`, wired in as `--font-mono` in
+    `index.css`'s `@theme` block) because every OS's own fallback "monospace" generic
+    font looked inconsistent cross-platform (and JetBrains Mono, tried first, draws a
+    dotted zero, not the slashed one wanted here -- Inconsolata's zero is slashed by
+    default). The Tailwind utility also needed an explicit `!` (important) prefix on
+    that one input's font-size classes, because the existing global
+    `input, select, textarea { font-size: 16px; }` rule in `index.css` (added earlier to
+    stop iOS auto-zoom) is an **unlayered** plain CSS rule, which in the cascade always
+    outranks a plain (non-`!important`) Tailwind utility class regardless of selector
+    specificity -- a real gotcha worth remembering anywhere else a Tailwind text-size
+    utility is ever applied directly to an `<input>`/`<select>`/`<textarea>` in this app.
+  - Deliberately confirmed with the user, not assumed: it's fine (by design) that
+    checking a recommendation does **not** require saving a purchase -- a user may just
+    want "what card should I use right now" without ever recording the purchase, so
+    nothing forces every checked purchase into history.
+  - Added two small, idempotent-by-name catalogue write endpoints so the new purchase
+    form's Merchant/Category fields can add a brand-new one inline instead of being
+    stuck with only what `prisma/seed.ts` pre-loaded: `POST /api/categories` and
+    `POST /api/merchants` (`api/src/catalogue/`, plus new `CreateCategoryDto`/
+    `CreateMerchantDto`). Both do a case-insensitive `findFirst` before `create` (not a
+    unique-constraint-violation catch) since `Category.name`/`Merchant.name` are both
+    already `@@unique`. This is a real, deliberate extension of the catalogue's
+    previously-documented "read-only, only ever changed by prisma/seed.ts" rule --
+    written down here so it isn't mistaken for an accidental violation of that rule
+    later. Live-verified against the real dev database with curl (case-insensitive
+    idempotency confirmed; a bogus `defaultCategoryId` correctly rejected with 400),
+    then the test rows were deleted, confirmed back to baseline.
+  - No automated tests were added for the two new catalogue endpoints -- `api` stays at
+    113 passing tests (that count already includes the prior, separately-documented
+    card-usage-tracking commit's 12 new tests, not these); the endpoints were verified
+    live with curl instead (see above). `web`'s `tsc --noEmit` and `vite build` both
+    pass clean.
+  - Known gaps, not done now: no live in-browser verification was possible in this
+    session (no browser/screenshot tool was available) for most of the redesign --
+    checked at the code level (responsive breakpoints, cascade/specificity issues like
+    the one above) and then corrected live against the user's own phone screenshots
+    where something still looked wrong; a few rounds of mobile sizing (the hero amount
+    field vs. the Online/Offline toggle sharing one row on a 320px screen) were tuned
+    this way. No automated visual/E2E test suite exists for the frontend.
 - Next: Phase 1 feature modules remaining -- reward cap and offer-use tracking UI, bill
   due date, excluded-category handling verification, login; frontend for Refunds and
   Card Payments if a future task asks for it

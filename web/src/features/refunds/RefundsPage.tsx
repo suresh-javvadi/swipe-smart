@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { Card, EmptyState, ErrorState, ListSkeleton, PageHeader } from '../../components/ui';
 import { formatPaiseAsRupees } from '../cards/money';
 import { useListPurchasesQuery } from '../purchases/purchasesApi';
 import { buildRefundableLegs, RefundForm } from './RefundForm';
@@ -70,71 +71,70 @@ export function RefundsPage() {
   const isError = purchasesError || refundsError;
 
   return (
-    <section className="purchases-page">
-      <header className="cards-page-header">
-        <h2>Refunds</h2>
-      </header>
+    <section className="flex flex-col gap-5">
+      <PageHeader title="Refunds" />
 
-      {isLoading && <p className="status-message">Loading…</p>}
+      {isLoading && <ListSkeleton rows={2} />}
 
       {isError && !isLoading && (
-        <div className="status-message status-error" role="alert">
-          <p>Couldn't load refund data: {errorMessage(purchasesErrorObj ?? refundsErrorObj)}</p>
-          <button
-            type="button"
-            onClick={() => {
-              refetchPurchases();
-              refetchRefunds();
-            }}
-          >
-            Retry
-          </button>
-        </div>
-      )}
-
-      {!isLoading && !isError && <RefundForm legs={refundableLegs} onSubmit={handleCreate} submitting={creating} serverError={formError} />}
-
-      {lastResult && (
-        <div className="status-message refund-confirmation">
-          <p>
-            Refunded {formatPaiseAsRupees(lastResult.amountPaise)} ({lastResult.fullyRefunded ? 'fully refunded' : 'partial refund'}).
-          </p>
-          {lastResult.reward && (
-            <p>
-              Estimated reward reversed: {lastResult.reward.estimatedReversedPointsEarned} pts /{' '}
-              {formatPaiseAsRupees(lastResult.reward.estimatedReversedCashbackPaise)} cashback.{' '}
-              <span className="card-row-bank">{lastResult.reward.note}</span>
-            </p>
-          )}
-          {lastResult.offerRedemptionReversed && <p>This purchase's offer redemption was also reversed (every leg is now fully refunded).</p>}
-        </div>
+        <ErrorState
+          message={`Couldn't load refund data: ${errorMessage(purchasesErrorObj ?? refundsErrorObj)}`}
+          onRetry={() => {
+            refetchPurchases();
+            refetchRefunds();
+          }}
+        />
       )}
 
       {!isLoading && !isError && (
-        <>
-          <h3>Refund history</h3>
-          {sortedRefunds.length === 0 && <p className="status-message">No refunds recorded yet.</p>}
+        <Card className="p-4 sm:p-6">
+          <RefundForm legs={refundableLegs} onSubmit={handleCreate} submitting={creating} serverError={formError} />
+        </Card>
+      )}
+
+      {lastResult && (
+        <Card className="flex flex-col gap-1.5 border-emerald-200 bg-emerald-50 p-4">
+          <p className="text-sm font-medium text-emerald-800">
+            Refunded {formatPaiseAsRupees(lastResult.amountPaise)} ({lastResult.fullyRefunded ? 'fully refunded' : 'partial refund'}).
+          </p>
+          {lastResult.reward && (
+            <p className="text-sm text-emerald-700">
+              Estimated reward reversed: {lastResult.reward.estimatedReversedPointsEarned} pts /{' '}
+              {formatPaiseAsRupees(lastResult.reward.estimatedReversedCashbackPaise)} cashback.{' '}
+              <span className="text-emerald-600">{lastResult.reward.note}</span>
+            </p>
+          )}
+          {lastResult.offerRedemptionReversed && (
+            <p className="text-sm text-emerald-700">This purchase's offer redemption was also reversed (every leg is now fully refunded).</p>
+          )}
+        </Card>
+      )}
+
+      {!isLoading && !isError && (
+        <div className="flex flex-col gap-3">
+          <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-500">Refund history</h2>
+          {sortedRefunds.length === 0 && <EmptyState title="No refunds recorded yet" />}
           {sortedRefunds.length > 0 && (
-            <ul className="purchase-list">
+            <ul className="flex flex-col gap-3">
               {sortedRefunds.map((refund) => {
                 const context = legContextByTransactionId.get(refund.transactionId);
                 return (
-                  <li key={refund.id} className="purchase-row">
-                    <div className="purchase-row-main">
-                      <strong>{context?.merchantLabel ?? 'Purchase'}</strong>
-                      <span className="card-row-bank">
-                        {context ? `${context.cardName} (${context.bank})` : ''} · {refund.date}
-                      </span>
-                    </div>
-                    <div className="purchase-legs">
-                      <span className="purchase-total">{formatPaiseAsRupees(refund.amountPaise)}</span>
-                    </div>
+                  <li key={refund.id}>
+                    <Card className="flex items-center justify-between gap-3 p-4">
+                      <div>
+                        <strong className="text-sm font-semibold text-slate-900">{context?.merchantLabel ?? 'Purchase'}</strong>
+                        <p className="text-xs text-slate-500">
+                          {context ? `${context.cardName} (${context.bank})` : ''} · {refund.date}
+                        </p>
+                      </div>
+                      <span className="text-sm font-semibold text-slate-900">{formatPaiseAsRupees(refund.amountPaise)}</span>
+                    </Card>
                   </li>
                 );
               })}
             </ul>
           )}
-        </>
+        </div>
       )}
     </section>
   );

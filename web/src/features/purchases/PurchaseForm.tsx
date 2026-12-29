@@ -1,8 +1,35 @@
-import { useMemo, useState } from 'react';
-import { useListCardsQuery } from '../cards/cardsApi';
-import { formatPaiseAsRupees, paiseToRupeesString, rupeesStringToPaise } from '../cards/money';
-import { useListCategoriesQuery, useListMerchantsQuery, useRecommendPurchaseMutation } from './purchasesApi';
-import type { Channel, Purchase, RankedRecommendation, UpsertPurchaseInput } from './types';
+import { useMemo, useState } from "react";
+import { CheckIcon, SparkleIcon } from "../../components/icons";
+import {
+  BankAvatar,
+  Button,
+  Combobox,
+  CreditCardFace,
+  Field,
+  Input,
+  InlineError,
+  SegmentedControl,
+  StepHeading,
+} from "../../components/ui";
+import { useListCardsQuery } from "../cards/cardsApi";
+import {
+  formatPaiseAsRupees,
+  paiseToRupeesString,
+  rupeesStringToPaise,
+} from "../cards/money";
+import {
+  useCreateCategoryMutation,
+  useCreateMerchantMutation,
+  useListCategoriesQuery,
+  useListMerchantsQuery,
+  useRecommendPurchaseMutation,
+} from "./purchasesApi";
+import type {
+  Channel,
+  Purchase,
+  RankedRecommendation,
+  UpsertPurchaseInput,
+} from "./types";
 
 interface PurchaseFormProps {
   /** Present when editing an existing purchase; absent when creating a new one. */
@@ -25,21 +52,57 @@ function todayIso(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
-export function PurchaseForm({ initial, onSubmit, onCancel, submitting, serverError }: PurchaseFormProps) {
-  const { data: cards, isLoading: cardsLoading } = useListCardsQuery({ includeArchived: false });
-  const { data: categories, isLoading: categoriesLoading } = useListCategoriesQuery();
-  const { data: merchants, isLoading: merchantsLoading } = useListMerchantsQuery();
-  const [recommend, { data: recommendation, isLoading: recommending, error: recommendError }] = useRecommendPurchaseMutation();
+/** Strips anything but digits and a single decimal point, typed character by character. */
+function sanitizeAmountInput(raw: string): string {
+  const cleaned = raw.replace(/[^0-9.]/g, "");
+  const firstDot = cleaned.indexOf(".");
+  if (firstDot === -1) return cleaned;
+  return (
+    cleaned.slice(0, firstDot + 1) +
+    cleaned.slice(firstDot + 1).replace(/\./g, "")
+  );
+}
 
-  const [merchantId, setMerchantId] = useState(initial?.merchantId ?? '');
-  const [categoryId, setCategoryId] = useState(initial?.categoryId ?? '');
-  const [channel, setChannel] = useState<Channel>(initial?.channel ?? 'ONLINE');
+export function PurchaseForm({
+  initial,
+  onSubmit,
+  onCancel,
+  submitting,
+  serverError,
+}: PurchaseFormProps) {
+  const { data: cards, isLoading: cardsLoading } = useListCardsQuery({
+    includeArchived: false,
+  });
+  const { data: categories, isLoading: categoriesLoading } =
+    useListCategoriesQuery();
+  const { data: merchants, isLoading: merchantsLoading } =
+    useListMerchantsQuery();
+  const [createCategory] = useCreateCategoryMutation();
+  const [createMerchant] = useCreateMerchantMutation();
+  const [
+    recommend,
+    { data: recommendation, isLoading: recommending, error: recommendError },
+  ] = useRecommendPurchaseMutation();
+
+  const [merchantId, setMerchantId] = useState(initial?.merchantId ?? "");
+  const [categoryId, setCategoryId] = useState(initial?.categoryId ?? "");
+  const [channel, setChannel] = useState<Channel>(initial?.channel ?? "ONLINE");
   const [date, setDate] = useState(initial?.date ?? todayIso());
-  const [totalAmount, setTotalAmount] = useState(initial ? paiseToRupeesString(initial.totalAmountPaise) : '');
-  const [note, setNote] = useState(initial?.note ?? '');
-  const [selectedCardIds, setSelectedCardIds] = useState<string[]>(initial?.legs.map((l) => l.cardId) ?? []);
+  const [totalAmount, setTotalAmount] = useState(
+    initial ? paiseToRupeesString(initial.totalAmountPaise) : "",
+  );
+  const [note, setNote] = useState(initial?.note ?? "");
+  const [showNote, setShowNote] = useState(!!initial?.note);
+  const [selectedCardIds, setSelectedCardIds] = useState<string[]>(
+    initial?.legs.map((l) => l.cardId) ?? [],
+  );
   const [legAmounts, setLegAmounts] = useState<Record<string, string>>(
-    Object.fromEntries((initial?.legs ?? []).map((l) => [l.cardId, paiseToRupeesString(l.amountPaise)])),
+    Object.fromEntries(
+      (initial?.legs ?? []).map((l) => [
+        l.cardId,
+        paiseToRupeesString(l.amountPaise),
+      ]),
+    ),
   );
   // Errors are derived fresh from the current field values on every render
   // (see computeErrors below) -- `attempted` only controls whether they're
@@ -48,15 +111,23 @@ export function PurchaseForm({ initial, onSubmit, onCancel, submitting, serverEr
   const [attempted, setAttempted] = useState(false);
 
   const totalAmountPaise = rupeesStringToPaise(totalAmount);
-  const legSumPaise = selectedCardIds.reduce((sum, id) => sum + (rupeesStringToPaise(legAmounts[id] ?? '') ?? 0), 0);
+  const legSumPaise = selectedCardIds.reduce(
+    (sum, id) => sum + (rupeesStringToPaise(legAmounts[id] ?? "") ?? 0),
+    0,
+  );
 
   function computeErrors(): FieldErrors {
     const next: FieldErrors = {};
-    if (!categoryId) next.category = 'Pick a category.';
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) next.date = 'Pick a date.';
-    if (totalAmountPaise === null || totalAmountPaise <= 0) next.totalAmount = 'Enter an amount greater than 0.';
-    if (selectedCardIds.length === 0) next.cards = 'Select at least one card.';
-    if (totalAmountPaise !== null && selectedCardIds.length > 0 && legSumPaise !== totalAmountPaise) {
+    if (!categoryId) next.category = "Pick a category.";
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) next.date = "Pick a date.";
+    if (totalAmountPaise === null || totalAmountPaise <= 0)
+      next.totalAmount = "Enter an amount greater than 0.";
+    if (selectedCardIds.length === 0) next.cards = "Select at least one card.";
+    if (
+      totalAmountPaise !== null &&
+      selectedCardIds.length > 0 &&
+      legSumPaise !== totalAmountPaise
+    ) {
       next.split = `Split amounts (${formatPaiseAsRupees(legSumPaise)}) must add up to the total (${formatPaiseAsRupees(totalAmountPaise)}).`;
     }
     return next;
@@ -73,7 +144,10 @@ export function PurchaseForm({ initial, onSubmit, onCancel, submitting, serverEr
       const next = [...prev, cardId];
       // Convenience: a single selected card always gets the full amount.
       if (next.length === 1 && totalAmountPaise !== null) {
-        setLegAmounts((la) => ({ ...la, [cardId]: paiseToRupeesString(totalAmountPaise) }));
+        setLegAmounts((la) => ({
+          ...la,
+          [cardId]: paiseToRupeesString(totalAmountPaise),
+        }));
       }
       return next;
     });
@@ -83,9 +157,15 @@ export function PurchaseForm({ initial, onSubmit, onCancel, submitting, serverEr
     setLegAmounts((prev) => ({ ...prev, [cardId]: value }));
   }
 
-  function applySplitSuggestion(allocations: { cardId: string; amountPaise: number }[]) {
+  function applySplitSuggestion(
+    allocations: { cardId: string; amountPaise: number }[],
+  ) {
     setSelectedCardIds(allocations.map((a) => a.cardId));
-    setLegAmounts(Object.fromEntries(allocations.map((a) => [a.cardId, paiseToRupeesString(a.amountPaise)])));
+    setLegAmounts(
+      Object.fromEntries(
+        allocations.map((a) => [a.cardId, paiseToRupeesString(a.amountPaise)]),
+      ),
+    );
   }
 
   function useSingleCard(cardId: string) {
@@ -96,8 +176,20 @@ export function PurchaseForm({ initial, onSubmit, onCancel, submitting, serverEr
 
   async function handleGetRecommendations() {
     setAttempted(true);
-    if (!categoryId || totalAmountPaise === null || totalAmountPaise <= 0 || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return;
-    await recommend({ merchantId: merchantId || undefined, categoryId, channel, date, amountPaise: totalAmountPaise });
+    if (
+      !categoryId ||
+      totalAmountPaise === null ||
+      totalAmountPaise <= 0 ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(date)
+    )
+      return;
+    await recommend({
+      merchantId: merchantId || undefined,
+      categoryId,
+      channel,
+      date,
+      amountPaise: totalAmountPaise,
+    });
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -113,174 +205,409 @@ export function PurchaseForm({ initial, onSubmit, onCancel, submitting, serverEr
       date,
       totalAmountPaise: totalAmountPaise!,
       note: note.trim() || undefined,
-      legs: selectedCardIds.map((cardId) => ({ cardId, amountPaise: rupeesStringToPaise(legAmounts[cardId] ?? '') ?? 0 })),
+      legs: selectedCardIds.map((cardId) => ({
+        cardId,
+        amountPaise: rupeesStringToPaise(legAmounts[cardId] ?? "") ?? 0,
+      })),
     });
   }
 
-  const activeCards = useMemo(() => (cards ?? []).filter((c) => !c.archivedAt), [cards]);
+  const activeCards = useMemo(
+    () => (cards ?? []).filter((c) => !c.archivedAt),
+    [cards],
+  );
 
   return (
-    <form className="purchase-form" onSubmit={handleSubmit} noValidate>
-      <div className="field-row">
-        <div className="field">
-          <label htmlFor="merchant">Merchant (optional)</label>
-          <select
-            id="merchant"
-            value={merchantId}
-            onChange={(e) => {
-              setMerchantId(e.target.value);
-              const merchant = merchants?.find((m) => m.id === e.target.value);
-              if (merchant) setCategoryId(merchant.defaultCategoryId);
-            }}
-            disabled={merchantsLoading}
+    <form className="flex flex-col gap-6" onSubmit={handleSubmit} noValidate>
+      <div className="flex flex-col gap-5 rounded-2xl border border-emerald-100 bg-gradient-to-br from-emerald-50/70 to-white p-5 sm:p-6">
+        <StepHeading step={1} title="What are you buying?" />
+
+        <div className="flex flex-row items-start justify-between gap-2 sm:gap-4">
+          <div className="min-w-0 flex-1">
+            <label
+              htmlFor="totalAmount"
+              className="text-xs font-medium uppercase tracking-wide text-slate-500"
+            >
+              Amount
+            </label>
+            <div className="mt-1 flex items-baseline gap-1">
+              <span className="text-3xl font-bold text-slate-300">₹</span>
+              <input
+                id="totalAmount"
+                type="text"
+                inputMode="decimal"
+                value={totalAmount}
+                onChange={(e) =>
+                  setTotalAmount(sanitizeAmountInput(e.target.value))
+                }
+                placeholder="0"
+                className="w-full min-w-0 border-none bg-transparent font-mono !text-4xl font-bold tabular-nums tracking-tight text-slate-900 outline-none placeholder:text-slate-300"
+              />
+            </div>
+            {errors.totalAmount && (
+              <p className="mt-1 text-xs font-medium text-red-600">
+                {errors.totalAmount}
+              </p>
+            )}
+          </div>
+
+          <div className="shrink-0">
+            <span className="mb-1 block text-xs font-medium uppercase tracking-wide text-slate-500">
+              Channel
+            </span>
+            <SegmentedControl
+              options={[
+                { value: "ONLINE", label: "Online" },
+                { value: "OFFLINE", label: "Offline" },
+              ]}
+              value={channel}
+              onChange={setChannel}
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <Field
+            label="Merchant (optional)"
+            htmlFor="merchant"
+            hint="Search, or type a new one to add it"
           >
-            <option value="">None</option>
-            {merchants?.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.name}
-              </option>
-            ))}
-          </select>
+            <Combobox
+              id="merchant"
+              items={(merchants ?? []).map((m) => ({
+                id: m.id,
+                label: m.name,
+              }))}
+              value={merchantId}
+              onSelect={(id) => {
+                setMerchantId(id);
+                const merchant = merchants?.find((m) => m.id === id);
+                if (merchant) setCategoryId(merchant.defaultCategoryId);
+              }}
+              placeholder="e.g. Swiggy, Amazon…"
+              loading={merchantsLoading}
+              createKind="merchant"
+              onCreate={
+                categoryId
+                  ? async (name) => {
+                      const merchant = await createMerchant({
+                        name,
+                        defaultCategoryId: categoryId,
+                      }).unwrap();
+                      return merchant.id;
+                    }
+                  : undefined
+              }
+            />
+            {!categoryId && (
+              <p className="text-xs text-slate-400">
+                Pick a category first to add a new merchant.
+              </p>
+            )}
+          </Field>
+          <Field
+            label="Category"
+            htmlFor="category"
+            error={errors.category}
+            hint="Search, or type a new one to add it"
+          >
+            <Combobox
+              id="category"
+              items={(categories ?? []).map((c) => ({
+                id: c.id,
+                label: c.name,
+              }))}
+              value={categoryId}
+              onSelect={(id) => setCategoryId(id)}
+              placeholder="e.g. Dining, Travel…"
+              loading={categoriesLoading}
+              createKind="category"
+              onCreate={async (name) => {
+                const category = await createCategory({ name }).unwrap();
+                return category.id;
+              }}
+            />
+          </Field>
         </div>
-        <div className="field">
-          <label htmlFor="category">Category</label>
-          <select id="category" value={categoryId} onChange={(e) => setCategoryId(e.target.value)} disabled={categoriesLoading}>
-            <option value="">Select a category…</option>
-            {categories?.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-          {errors.category && <p className="field-error">{errors.category}</p>}
-        </div>
+
+        {/* Editing an existing purchase may need its date corrected; a new
+            one is always "today" -- the field only clutters that case, so
+            `date` stays defaulted to todayIso() without being shown. */}
+        {initial && (
+          <Field label="Date" htmlFor="date" error={errors.date}>
+            <Input
+              id="date"
+              type="date"
+              value={date}
+              onChange={(e) => setDate(e.target.value)}
+            />
+          </Field>
+        )}
+
+        {showNote ? (
+          <Field label="Note" htmlFor="note">
+            <Input
+              id="note"
+              autoFocus
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder="Anything worth remembering about this one?"
+            />
+          </Field>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setShowNote(true)}
+            className="self-start text-xs font-medium text-emerald-700 hover:text-emerald-800 hover:underline"
+          >
+            + Add a note
+          </button>
+        )}
       </div>
 
-      <div className="field-row">
-        <div className="field">
-          <label htmlFor="channel">Channel</label>
-          <select id="channel" value={channel} onChange={(e) => setChannel(e.target.value as Channel)}>
-            <option value="ONLINE">Online</option>
-            <option value="OFFLINE">Offline</option>
-          </select>
-        </div>
-        <div className="field">
-          <label htmlFor="date">Date</label>
-          <input id="date" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
-          {errors.date && <p className="field-error">{errors.date}</p>}
-        </div>
-        <div className="field">
-          <label htmlFor="totalAmount">Amount (Rs)</label>
-          <input id="totalAmount" inputMode="decimal" value={totalAmount} onChange={(e) => setTotalAmount(e.target.value)} />
-          {errors.totalAmount && <p className="field-error">{errors.totalAmount}</p>}
-        </div>
-      </div>
+      <div className="flex flex-col gap-3 rounded-2xl border border-slate-100 bg-white p-5 sm:p-6">
+        <StepHeading
+          step={2}
+          title="Check the best card to use"
+          subtitle="See what each card would earn before you pay"
+        />
+        <p className="-mt-1 text-xs text-slate-400">
+          Just checking? You can stop here — saving below is only for purchases
+          you want tracked for caps and rewards.
+        </p>
 
-      <div className="field">
-        <label htmlFor="note">Note (optional)</label>
-        <input id="note" value={note} onChange={(e) => setNote(e.target.value)} />
-      </div>
-
-      <div className="recommend-block">
-        <button type="button" onClick={handleGetRecommendations} disabled={recommending}>
-          {recommending ? 'Checking…' : 'Show best-card recommendations'}
-        </button>
+        <Button
+          type="button"
+          variant="primary"
+          onClick={handleGetRecommendations}
+          disabled={recommending}
+          className="self-start shadow-sm"
+        >
+          <SparkleIcon className="h-4 w-4" />
+          {recommending ? "Checking…" : "Check now"}
+        </Button>
 
         {recommendError && (
-          <p className="form-error" role="alert">
-            Couldn't get recommendations: {errorMessage(recommendError)}
-          </p>
+          <InlineError
+            message={`Couldn't get recommendations: ${errorMessage(recommendError)}`}
+          />
         )}
 
         {recommendation && (
-          <ul className="recommendation-list">
-            {recommendation.recommendations.map((rec: RankedRecommendation) => (
-              <li key={rec.cardId} className={`recommendation-row${rec.canAfford ? '' : ' recommendation-row-unaffordable'}`}>
-                <div className="recommendation-main">
-                  <strong>{rec.cardName}</strong>
-                  <span className="card-row-bank">{rec.bank}</span>
-                </div>
-                <p className="recommendation-reason">{rec.reason}</p>
-                <div className="recommendation-numbers">
-                  {rec.pointsEarned > 0 && <span>{rec.pointsEarned} pts</span>}
-                  {rec.discountPaise > 0 && <span>{formatPaiseAsRupees(rec.discountPaise)} off</span>}
-                  <span>Est. value: {formatPaiseAsRupees(rec.estimatedValuePaise)}</span>
-                </div>
-                {rec.canAfford && (
-                  <button type="button" onClick={() => useSingleCard(rec.cardId)}>
-                    Use this card
-                  </button>
-                )}
-              </li>
-            ))}
+          <ul className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
+            {recommendation.recommendations.map(
+              (rec: RankedRecommendation, index: number) => {
+                const isBest = index === 0 && rec.canAfford;
+                return (
+                  <li
+                    key={rec.cardId}
+                    className={
+                      isBest
+                        ? "relative overflow-hidden rounded-xl border-2 border-emerald-500 bg-emerald-50/60 p-4 shadow-sm lg:col-span-2"
+                        : rec.canAfford
+                          ? "rounded-xl border border-slate-200 bg-white p-4"
+                          : "rounded-xl border border-slate-200 bg-slate-50 p-4 opacity-60"
+                    }
+                  >
+                    {isBest && (
+                      <span className="absolute right-0 top-0 rounded-bl-lg bg-emerald-500 px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wide text-white">
+                        Best pick
+                      </span>
+                    )}
+                    <div className="flex items-start gap-3">
+                      <BankAvatar name={rec.bank} />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-baseline justify-between gap-1 pr-14">
+                          <strong className="text-sm font-semibold text-slate-900">
+                            {rec.cardName}
+                          </strong>
+                          <span className="text-xs text-slate-500">
+                            {rec.bank}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 text-xs text-slate-600">
+                          {rec.reason}
+                        </p>
+                        <div className="mt-2 flex flex-wrap items-center gap-3">
+                          {rec.pointsEarned > 0 && (
+                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
+                              {rec.pointsEarned} pts
+                            </span>
+                          )}
+                          {rec.discountPaise > 0 && (
+                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
+                              {formatPaiseAsRupees(rec.discountPaise)} off
+                            </span>
+                          )}
+                          <span
+                            className={
+                              isBest
+                                ? "text-sm font-bold text-emerald-700"
+                                : "text-sm font-semibold text-slate-800"
+                            }
+                          >
+                            Est. value:{" "}
+                            {formatPaiseAsRupees(rec.estimatedValuePaise)}
+                          </span>
+                        </div>
+                        {rec.canAfford && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={isBest ? "primary" : "secondary"}
+                            className="mt-3"
+                            onClick={() => useSingleCard(rec.cardId)}
+                          >
+                            Use this card
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  </li>
+                );
+              },
+            )}
             {recommendation.splitSuggestion && (
-              <li className="recommendation-row">
-                <p className="recommendation-reason">
-                  No single card covers this. Suggested split:{' '}
-                  {recommendation.splitSuggestion
-                    .map((a) => `${activeCards.find((c) => c.id === a.cardId)?.name ?? a.cardId} (${formatPaiseAsRupees(a.amountPaise)})`)
-                    .join(' + ')}
+              <li className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-4 lg:col-span-2">
+                <p className="text-xs text-slate-600">
+                  No single card covers this. Suggested split:{" "}
+                  <span className="font-medium text-slate-800">
+                    {recommendation.splitSuggestion
+                      .map(
+                        (a) =>
+                          `${activeCards.find((c) => c.id === a.cardId)?.name ?? a.cardId} (${formatPaiseAsRupees(a.amountPaise)})`,
+                      )
+                      .join(" + ")}
+                  </span>
                 </p>
-                <button type="button" onClick={() => applySplitSuggestion(recommendation.splitSuggestion!)}>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="primary"
+                  className="mt-2"
+                  onClick={() =>
+                    applySplitSuggestion(recommendation.splitSuggestion!)
+                  }
+                >
                   Apply this split
-                </button>
+                </Button>
               </li>
             )}
           </ul>
         )}
       </div>
 
-      <fieldset className="card-select-field">
-        <legend>Pay with</legend>
-        {cardsLoading && <p className="status-message">Loading cards…</p>}
-        {!cardsLoading && activeCards.length === 0 && <p className="status-message">Add a card first.</p>}
-        {activeCards.map((card) => (
-          <div key={card.id} className="card-select-row">
-            <label className="checkbox-label">
-              <input type="checkbox" checked={selectedCardIds.includes(card.id)} onChange={() => toggleCard(card.id)} />
-              {card.name} <span className="card-row-bank">({card.bank})</span>
-            </label>
-            {selectedCardIds.includes(card.id) && (
-              <input
-                className="split-amount-input"
-                inputMode="decimal"
-                aria-label={`Amount on ${card.name}`}
-                value={legAmounts[card.id] ?? ''}
-                onChange={(e) => setLegAmount(card.id, e.target.value)}
-              />
-            )}
+      <fieldset className="flex flex-col gap-3 rounded-2xl border border-slate-100 bg-white p-5 sm:p-6">
+        <legend className="w-full">
+          <StepHeading step={3} title="Pay with" />
+        </legend>
+        {cardsLoading && (
+          <p className="text-sm text-slate-500">Loading cards…</p>
+        )}
+        {!cardsLoading && activeCards.length === 0 && (
+          <p className="text-sm text-slate-500">Add a card first.</p>
+        )}
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {activeCards.map((card) => {
+            const selected = selectedCardIds.includes(card.id);
+            return (
+              <div
+                key={card.id}
+                role="button"
+                tabIndex={0}
+                onClick={() => toggleCard(card.id)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    toggleCard(card.id);
+                  }
+                }}
+                className={
+                  selected
+                    ? "relative cursor-pointer rounded-2xl ring-2 ring-emerald-500 ring-offset-2 transition-transform"
+                    : "relative cursor-pointer rounded-2xl transition-transform hover:-translate-y-0.5"
+                }
+              >
+                <CreditCardFace
+                  bank={card.bank}
+                  name={card.name}
+                  muted={!selected && selectedCardIds.length > 0}
+                />
+                {selected && (
+                  <span className="absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-full bg-emerald-500 text-white shadow">
+                    <CheckIcon className="h-3.5 w-3.5" />
+                  </span>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        {selectedCardIds.length > 0 && (
+          <div className="flex flex-col gap-2 rounded-lg bg-slate-50 p-3">
+            {selectedCardIds.map((cardId) => {
+              const card = activeCards.find((c) => c.id === cardId);
+              if (!card) return null;
+              return (
+                <div
+                  key={cardId}
+                  className="flex items-center justify-between gap-3"
+                >
+                  <span className="text-sm text-slate-700">{card.name}</span>
+                  <Input
+                    className="w-32"
+                    inputMode="decimal"
+                    aria-label={`Amount on ${card.name}`}
+                    value={legAmounts[cardId] ?? ""}
+                    onChange={(e) => setLegAmount(cardId, e.target.value)}
+                  />
+                </div>
+              );
+            })}
           </div>
-        ))}
-        {errors.cards && <p className="field-error">{errors.cards}</p>}
-        {errors.split && <p className="field-error">{errors.split}</p>}
+        )}
+
+        {errors.cards && (
+          <p className="text-xs font-medium text-red-600">{errors.cards}</p>
+        )}
+        {errors.split && (
+          <p className="text-xs font-medium text-red-600">{errors.split}</p>
+        )}
       </fieldset>
 
-      {serverError && (
-        <p className="form-error" role="alert">
-          {serverError}
-        </p>
-      )}
+      {serverError && <InlineError message={serverError} />}
 
-      <div className="form-actions">
-        <button type="submit" disabled={submitting}>
-          {submitting ? 'Saving…' : initial ? 'Save changes' : 'Add purchase'}
-        </button>
-        <button type="button" onClick={onCancel} disabled={submitting}>
-          Cancel
-        </button>
+      <div className="flex flex-col gap-2 border-t border-slate-100 pt-4 sm:flex-row">
+        <Button
+          type="submit"
+          variant="primary"
+          size="md"
+          disabled={submitting}
+          className="flex-1 py-3 text-base shadow-sm sm:flex-none"
+        >
+          {submitting
+            ? "Saving…"
+            : initial
+              ? "Save changes"
+              : "I've paid — save this purchase"}
+        </Button>
+        <Button type="button" onClick={onCancel} disabled={submitting}>
+          {initial ? "Cancel" : "Clear"}
+        </Button>
       </div>
     </form>
   );
 }
 
 function errorMessage(err: unknown): string {
-  if (err && typeof err === 'object' && 'data' in err) {
+  if (err && typeof err === "object" && "data" in err) {
     const data = (err as { data?: unknown }).data;
-    if (data && typeof data === 'object' && 'message' in data) {
+    if (data && typeof data === "object" && "message" in data) {
       const message = (data as { message?: unknown }).message;
-      if (typeof message === 'string') return message;
-      if (Array.isArray(message)) return message.join(', ');
+      if (typeof message === "string") return message;
+      if (Array.isArray(message)) return message.join(", ");
     }
   }
-  return 'Something went wrong. Please try again.';
+  return "Something went wrong. Please try again.";
 }

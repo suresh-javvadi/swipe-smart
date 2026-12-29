@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Button, Field, Input, InlineError, Select } from '../../components/ui';
 import type { Card } from '../cards/types';
 import { paiseToRupeesString, rupeesStringToPaise } from '../cards/money';
 import type { CardPayment, CreateCardPaymentInput, UpdateCardPaymentInput } from './types';
@@ -36,48 +37,42 @@ export function CardPaymentForm({ cards, initial, onSubmit, onCancel, submitting
   }
 
   return (
-    <form className="purchase-form" onSubmit={handleSubmit} noValidate>
+    <form className="flex flex-col gap-4" onSubmit={handleSubmit} noValidate>
       {!initial && (
-        <div className="field">
-          <label htmlFor="paymentCard">Card</label>
+        <Field label="Card" htmlFor="paymentCard" error={errors.cardId}>
           {cards.length === 0 ? (
-            <p className="status-message">Add a card first before recording a payment.</p>
+            <p className="text-sm text-slate-500">Add a card first before recording a payment.</p>
           ) : (
-            <select id="paymentCard" value={cardId} onChange={(e) => setCardId(e.target.value)}>
+            <Select id="paymentCard" value={cardId} onChange={(e) => setCardId(e.target.value)}>
               {cards.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.name} ({c.bank})
                 </option>
               ))}
-            </select>
+            </Select>
           )}
-          {errors.cardId && <p className="field-error">{errors.cardId}</p>}
-        </div>
+        </Field>
       )}
 
-      <div className="field-row">
-        <div className="field">
-          <label htmlFor="paymentAmount">Payment amount (Rs)</label>
-          <input id="paymentAmount" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />
-          {errors.amount && <p className="field-error">{errors.amount}</p>}
-        </div>
-        <div className="field">
-          <label htmlFor="paymentDate">Payment date</label>
-          <input id="paymentDate" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
-          {errors.date && <p className="field-error">{errors.date}</p>}
-        </div>
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <Field label="Payment amount (Rs)" htmlFor="paymentAmount" error={errors.amount}>
+          <Input id="paymentAmount" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />
+        </Field>
+        <Field label="Payment date" htmlFor="paymentDate" error={errors.date}>
+          <Input id="paymentDate" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+        </Field>
       </div>
 
-      {serverError && <p className="form-error" role="alert">{serverError}</p>}
+      {serverError && <InlineError message={serverError} />}
 
-      <div className="form-actions">
-        <button type="submit" disabled={submitting || (!initial && cards.length === 0)}>
+      <div className="flex gap-2 pt-1">
+        <Button type="submit" variant="primary" disabled={submitting || (!initial && cards.length === 0)}>
           {submitting ? 'Saving…' : initial ? 'Save changes' : 'Record payment'}
-        </button>
+        </Button>
         {onCancel && (
-          <button type="button" onClick={onCancel} disabled={submitting}>
+          <Button type="button" onClick={onCancel} disabled={submitting}>
             Cancel
-          </button>
+          </Button>
         )}
       </div>
     </form>
