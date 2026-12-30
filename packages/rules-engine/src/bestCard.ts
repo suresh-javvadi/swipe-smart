@@ -58,7 +58,7 @@ export function evaluateCard(input: CardEvaluationInput, ctx: PurchaseContext, a
   if (rule) {
     const capGroup = rule.capGroupId ? (capGroups.find((g) => g.id === rule.capGroupId) ?? null) : null;
     const rulesById = new Map(rules.map((r) => [r.id, r]));
-    const remaining = capGroup ? capRemaining(capGroup, capUsed(accruals, rulesById, capGroup, card.id, ctx.date)) : null;
+    const remaining = capGroup ? capRemaining(capGroup, capUsed(accruals, rulesById, capGroup, card.id, ctx.date, card.billingDay)) : null;
     const earning = computeEarning(rule, amountPaise, remaining);
     pointsEarned = earning.pointsEarned;
     cashbackPaise = earning.cashbackPaise;

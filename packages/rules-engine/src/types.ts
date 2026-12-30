@@ -22,6 +22,8 @@ export interface CardInput {
   creditLimitPaise: Paise;
   openingOutstandingPaise: Paise;
   openingDate: IsoDate;
+  /** Day of month the statement generates; needed only for STATEMENT_CYCLE caps. */
+  billingDay?: number;
 }
 
 /** One card's leg of a Purchase (mirrors Transaction, dated via its Purchase). */

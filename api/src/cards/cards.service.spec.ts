@@ -61,7 +61,7 @@ describe('CardsService', () => {
   beforeEach(async () => {
     prisma = {
       card: { create: jest.fn(), update: jest.fn(), findMany: jest.fn(), updateMany: jest.fn(), findUniqueOrThrow: jest.fn(), findFirst: jest.fn().mockResolvedValue(baseCardRow()), deleteMany: jest.fn() },
-      cardProduct: { findUnique: jest.fn(), findUniqueOrThrow: jest.fn() },
+      cardProduct: { findFirst: jest.fn(), findUniqueOrThrow: jest.fn() },
       transaction: { findMany: jest.fn().mockResolvedValue([]), count: jest.fn().mockResolvedValue(0) },
       cardPayment: { findMany: jest.fn().mockResolvedValue([]), count: jest.fn().mockResolvedValue(0) },
       openingBalanceAdjustment: { count: jest.fn().mockResolvedValue(0) },
@@ -116,7 +116,7 @@ describe('CardsService', () => {
     });
 
     it('rejects a productId that does not exist in the catalogue', async () => {
-      prisma.cardProduct.findUnique.mockResolvedValue(null);
+      prisma.cardProduct.findFirst.mockResolvedValue(null);
       await expect(
         service.create({ name: 'x', bank: 'x', creditLimitPaise: 1000, openingDate: '2026-01-01', billingDay: 1, dueDay: 1, productId: 'nope' }),
       ).rejects.toBeInstanceOf(BadRequestException);
@@ -124,7 +124,7 @@ describe('CardsService', () => {
     });
 
     it('creates the card linked to a valid productId', async () => {
-      prisma.cardProduct.findUnique.mockResolvedValue({ id: 'product-1', bank: 'SBI', name: 'SBI SimplyCLICK' });
+      prisma.cardProduct.findFirst.mockResolvedValue({ id: 'product-1', bank: 'SBI', name: 'SBI SimplyCLICK' });
       prisma.card.create.mockResolvedValue(baseCardRow({ productId: 'product-1' }));
 
       const result = await service.create({
@@ -132,7 +132,7 @@ describe('CardsService', () => {
         creditLimitPaise: 100_000_00, openingDate: '2026-01-01', billingDay: 5, dueDay: 20,
       });
 
-      expect(prisma.cardProduct.findUnique).toHaveBeenCalledWith({ where: { id: 'product-1' } });
+      expect(prisma.cardProduct.findFirst).toHaveBeenCalledWith({ where: expect.objectContaining({ id: 'product-1' }) });
       expect(prisma.card.create).toHaveBeenCalledWith({ data: expect.objectContaining({ productId: 'product-1' }) });
       expect(result.productId).toBe('product-1');
     });
@@ -210,13 +210,13 @@ describe('CardsService', () => {
     });
 
     it('links an existing card to a valid productId, validating only the product field', async () => {
-      prisma.cardProduct.findUnique.mockResolvedValue({ id: 'product-1', bank: 'SBI', name: 'SBI SimplyCLICK' });
+      prisma.cardProduct.findFirst.mockResolvedValue({ id: 'product-1', bank: 'SBI', name: 'SBI SimplyCLICK' });
       prisma.card.updateMany.mockResolvedValue({ count: 1 });
       prisma.card.findUniqueOrThrow.mockResolvedValue(baseCardRow({ productId: 'product-1' }));
 
       const result = await service.update('card-1', { productId: 'product-1' });
 
-      expect(prisma.cardProduct.findUnique).toHaveBeenCalledWith({ where: { id: 'product-1' } });
+      expect(prisma.cardProduct.findFirst).toHaveBeenCalledWith({ where: expect.objectContaining({ id: 'product-1' }) });
       expect(prisma.card.updateMany).toHaveBeenCalledWith({
         where: { id: 'card-1', userId: USER_ID },
         data: { productId: 'product-1' },
@@ -225,7 +225,7 @@ describe('CardsService', () => {
     });
 
     it('rejects linking to a productId that does not exist, without touching the card', async () => {
-      prisma.cardProduct.findUnique.mockResolvedValue(null);
+      prisma.cardProduct.findFirst.mockResolvedValue(null);
       await expect(service.update('card-1', { productId: 'does-not-exist' })).rejects.toBeInstanceOf(BadRequestException);
       expect(prisma.card.updateMany).not.toHaveBeenCalled();
     });
@@ -237,7 +237,7 @@ describe('CardsService', () => {
       const result = await service.update('card-1', { productId: null });
 
       // null must not trigger assertProductExists (only a truthy id does).
-      expect(prisma.cardProduct.findUnique).not.toHaveBeenCalled();
+      expect(prisma.cardProduct.findFirst).not.toHaveBeenCalled();
       expect(prisma.card.updateMany).toHaveBeenCalledWith({
         where: { id: 'card-1', userId: USER_ID },
         data: { productId: null },
@@ -246,7 +246,7 @@ describe('CardsService', () => {
     });
 
     it('changes an already-linked card to a different valid product', async () => {
-      prisma.cardProduct.findUnique.mockResolvedValue({ id: 'product-2', bank: 'HDFC', name: 'HDFC MoneyBack+' });
+      prisma.cardProduct.findFirst.mockResolvedValue({ id: 'product-2', bank: 'HDFC', name: 'HDFC MoneyBack+' });
       prisma.card.updateMany.mockResolvedValue({ count: 1 });
       prisma.card.findUniqueOrThrow.mockResolvedValue(baseCardRow({ productId: 'product-2' }));
 
@@ -256,7 +256,7 @@ describe('CardsService', () => {
     });
 
     it('leaves other fields untouched when only productId changes', async () => {
-      prisma.cardProduct.findUnique.mockResolvedValue({ id: 'product-1' });
+      prisma.cardProduct.findFirst.mockResolvedValue({ id: 'product-1' });
       prisma.card.updateMany.mockResolvedValue({ count: 1 });
       prisma.card.findUniqueOrThrow.mockResolvedValue(baseCardRow({ productId: 'product-1' }));
 
@@ -441,7 +441,7 @@ describe('CardsService', () => {
 
       prisma.card.findFirst.mockResolvedValue(baseCardRow({ productId: 'product-1' }));
       prisma.cardProduct.findUniqueOrThrow.mockResolvedValue({ id: 'product-1', name: 'SBI SimplyCLICK', pointsUnitName: 'Reward Points' });
-      prisma.capGroup.findMany.mockResolvedValue([{ id: 'cap-1', productId: 'product-1', name: '10X monthly cap', limit: 10_000, unit: 'POINTS', period: 'CALENDAR_MONTH' }]);
+      prisma.capGroup.findMany.mockResolvedValue([{ id: 'cap-1', productId: 'product-1', name: '10X monthly cap', limit: 10_000, unit: 'POINTS', period: 'CALENDAR_MONTH', limitChanges: [] }]);
       prisma.rewardRule.findMany.mockResolvedValue([
         {
           id: 'rule-1', productId: 'product-1', kind: 'EARN', rewardType: 'POINTS', priority: 0,

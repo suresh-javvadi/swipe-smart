@@ -1,5 +1,6 @@
 import { BadRequestException, Body, Controller, Get, Post, Query } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { CurrentUserService } from '../users/current-user.service';
 import { CreateCategoryDto } from './dto/create-category.dto';
 import { CreateMerchantDto } from './dto/create-merchant.dto';
 
@@ -15,7 +16,10 @@ import { CreateMerchantDto } from './dto/create-merchant.dto';
  */
 @Controller()
 export class CatalogueController {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly currentUser: CurrentUserService,
+  ) {}
 
   @Get('categories')
   listCategories() {
@@ -69,9 +73,11 @@ export class CatalogueController {
 
   /** Lets the Cards form offer a "which bank product is this?" picker. */
   @Get('card-products')
-  listCardProducts() {
+  async listCardProducts() {
+    const userId = await this.currentUser.getCurrentUserId();
     return this.prisma.cardProduct.findMany({
-      select: { id: true, bank: true, name: true, pointsUnitName: true },
+      where: { OR: [{ ownerId: null }, { ownerId: userId }] },
+      select: { id: true, bank: true, name: true, pointsUnitName: true, archivedAt: true },
       orderBy: [{ bank: 'asc' }, { name: 'asc' }],
     });
   }

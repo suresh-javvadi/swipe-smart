@@ -228,7 +228,7 @@ describe('TransactionsService', () => {
           validFrom: new Date('2026-01-01T00:00:00.000Z'), validTo: null,
         },
       ]);
-      prisma.capGroup.findMany.mockResolvedValue([{ id: 'cap-1', productId: 'sbi', limit: 10000, period: 'CALENDAR_MONTH' }]);
+      prisma.capGroup.findMany.mockResolvedValue([{ id: 'cap-1', productId: 'sbi', limit: 5000, period: 'CALENDAR_MONTH', limitChanges: [{ limit: 10000 }] }]);
       prisma.offer.findMany.mockResolvedValue([]);
 
       const result = await service.buildCardEvaluationInput(card({ productId: 'sbi' }), '2026-06-15');

@@ -14,13 +14,13 @@ export const cardsApi = api.injectEndpoints({
     }),
     createCard: builder.mutation<Card, CreateCardInput>({
       query: (body) => ({ url: '/cards', method: 'POST', body }),
-      invalidatesTags: ['Card'],
+      invalidatesTags: ['Card', 'CardProduct'],
     }),
     updateCard: builder.mutation<Card, { id: string; body: UpdateCardInput }>({
       query: ({ id, body }) => ({ url: `/cards/${id}`, method: 'PATCH', body }),
       // Changing a card's linked product changes its reward caps/offers,
       // so this must invalidate 'CardUsage' too, not just 'Card'.
-      invalidatesTags: ['Card', 'CardUsage'],
+      invalidatesTags: ['Card', 'CardUsage', 'CardProduct'],
     }),
     linkSharedLimit: builder.mutation<Card, { id: string; withCardId: string }>({
       query: ({ id, withCardId }) => ({ url: `/cards/${id}/shared-limit/link`, method: 'POST', body: { withCardId } }),
@@ -51,7 +51,7 @@ export const cardsApi = api.injectEndpoints({
     }),
     deleteCard: builder.mutation<void, string>({
       query: (id) => ({ url: `/cards/${id}`, method: 'DELETE' }),
-      invalidatesTags: ['Card'],
+      invalidatesTags: ['Card', 'CardProduct'],
     }),
     // Reward-cap and offer-use tracking for one card. Tagged separately
     // from 'Card' (not every Card write changes usage, but every write
@@ -60,10 +60,9 @@ export const cardsApi = api.injectEndpoints({
       query: (id) => `/cards/${id}/usage`,
       providesTags: (_result, _error, id) => [{ type: 'CardUsage', id }],
     }),
-    // Catalogue read, not a 'Card' concern -- never invalidated by a card
-    // write; the catalogue itself only ever changes via prisma/seed.ts.
     listCardProducts: builder.query<CardProduct[], void>({
       query: () => '/card-products',
+      providesTags: ['CardProduct'],
     }),
   }),
 });

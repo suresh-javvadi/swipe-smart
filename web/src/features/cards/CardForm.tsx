@@ -121,7 +121,7 @@ export function CardForm({ initial, onSubmit, onCancel, submitting, serverError 
           {!productsError && (
             <Combobox
               id="productId"
-              items={(products ?? []).map((p) => ({ id: p.id, label: `${p.bank} ${p.name}` }))}
+              items={(products ?? []).filter((p) => !p.archivedAt || p.id === initial?.productId).map((p) => ({ id: p.id, label: `${p.bank} ${p.name}` }))}
               value={productId}
               onSelect={(id) => setProductId(id)}
               placeholder="Search by bank or product name…"

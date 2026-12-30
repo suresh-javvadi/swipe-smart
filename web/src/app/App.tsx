@@ -1,17 +1,19 @@
 import { useState } from 'react';
-import { BagIcon, CardIcon, PaymentIcon, RefundIcon } from '../components/icons';
+import { BagIcon, CardIcon, CatalogueIcon, PaymentIcon, RefundIcon } from '../components/icons';
 import { CardPaymentsPage } from '../features/card-payments/CardPaymentsPage';
 import { CardsPage } from '../features/cards/CardsPage';
+import { CataloguePage } from '../features/catalogue/CataloguePage';
 import { PurchasesPage } from '../features/purchases/PurchasesPage';
 import { RefundsPage } from '../features/refunds/RefundsPage';
 
-type TabId = 'cards' | 'purchases' | 'refunds' | 'payments';
+type TabId = 'cards' | 'purchases' | 'refunds' | 'payments' | 'catalogue';
 
 const TABS: { id: TabId; label: string; icon: typeof CardIcon }[] = [
   { id: 'purchases', label: 'Purchases', icon: BagIcon },
   { id: 'cards', label: 'Cards', icon: CardIcon },
   { id: 'refunds', label: 'Refunds', icon: RefundIcon },
   { id: 'payments', label: 'Payments', icon: PaymentIcon },
+  { id: 'catalogue', label: 'Catalogue', icon: CatalogueIcon },
 ];
 
 export function App() {
@@ -62,6 +64,7 @@ export function App() {
             {activeTab === 'purchases' && <PurchasesPage onGoToCards={() => setActiveTab('cards')} />}
             {activeTab === 'refunds' && <RefundsPage />}
             {activeTab === 'payments' && <CardPaymentsPage />}
+            {activeTab === 'catalogue' && <CataloguePage />}
           </div>
         </main>
       </div>

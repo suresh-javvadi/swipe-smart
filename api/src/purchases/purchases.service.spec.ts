@@ -115,6 +115,7 @@ describe('PurchasesService', () => {
       latestPointValuePaise: jest.fn().mockResolvedValue(0),
       purchaseHasRefunds: jest.fn().mockResolvedValue(false),
       lockCards: jest.fn().mockResolvedValue(undefined),
+      lockCatalogue: jest.fn().mockResolvedValue(undefined),
       lockOffer: jest.fn().mockResolvedValue(undefined),
       lockPurchase: jest.fn().mockResolvedValue(undefined),
     };

@@ -1,3 +1,4 @@
+import { nextDueDate } from './billing';
 import { assertIsoDate } from './dates';
 import type { AccrualRecord, CapGroupInput, IsoDate, PurchaseContext, RewardRuleInput } from './types';
 
@@ -130,17 +131,16 @@ export function computeEarning(rule: RewardRuleInput, amountPaise: number, capRe
   };
 }
 
-function periodStart(date: IsoDate, period: 'CALENDAR_MONTH' | 'STATEMENT_CYCLE'): IsoDate {
-  assertIsoDate(date, 'periodStart: date');
-  if (period === 'STATEMENT_CYCLE') {
-    // Not implemented in Phase 1 -- no billing-day-aware cycle math yet.
-    throw new Error('STATEMENT_CYCLE caps are not supported in Phase 1');
-  }
-  return `${date.slice(0, 7)}-01`; // first of the calendar month, e.g. "2026-12-01"
-}
-
-function samePeriod(a: IsoDate, b: IsoDate, period: 'CALENDAR_MONTH' | 'STATEMENT_CYCLE'): boolean {
-  return periodStart(a, period) === periodStart(b, period);
+/**
+ * Identifies the cap period containing `date`. A statement cycle is named by
+ * the bill it ends up on: spending on the billing day itself counts towards
+ * that day's bill.
+ */
+function periodKey(date: IsoDate, period: 'CALENDAR_MONTH' | 'STATEMENT_CYCLE', billingDay: number | undefined): IsoDate {
+  assertIsoDate(date, 'cap period: date');
+  if (period === 'CALENDAR_MONTH') return date.slice(0, 7);
+  if (billingDay === undefined) throw new Error('a STATEMENT_CYCLE cap needs the card\'s billing day');
+  return nextDueDate(billingDay, date);
 }
 
 /**
@@ -160,14 +160,16 @@ export function capUsed(
   capGroup: CapGroupInput,
   cardId: string,
   asOfDate: IsoDate,
+  billingDay?: number,
 ): number {
+  const currentPeriod = periodKey(asOfDate, capGroup.period, billingDay);
   return accruals
     .filter((a) => {
       if (a.cardId !== cardId) return false;
       if (!a.ruleId) return false;
       const rule = rulesById.get(a.ruleId);
       if (!rule || rule.capGroupId !== capGroup.id) return false;
-      return samePeriod(a.purchaseDate, asOfDate, capGroup.period);
+      return periodKey(a.purchaseDate, capGroup.period, billingDay) === currentPeriod;
     })
     .reduce((total, a) => {
       const net =

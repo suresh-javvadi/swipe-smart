@@ -75,7 +75,7 @@ export class CardsService {
   async create(dto: CreateCardDto): Promise<CardWithFinancials> {
     const userId = await this.currentUser.getCurrentUserId();
     if (dto.productId) {
-      await this.assertProductExists(dto.productId);
+      await this.assertProductUsable(dto.productId, userId);
     }
 
     const withCardId = dto.sharedLimitWithCardId;
@@ -127,7 +127,7 @@ export class CardsService {
   async update(id: string, dto: UpdateCardDto): Promise<CardWithFinancials> {
     const userId = await this.currentUser.getCurrentUserId();
     if (dto.productId) {
-      await this.assertProductExists(dto.productId);
+      await this.assertProductUsable(dto.productId, userId, id);
     }
 
     // The ownership check is the WHERE clause of the write itself, not a
@@ -369,7 +369,7 @@ export class CardsService {
     const capNameById = new Map(capGroupRows.map((g) => [g.id, g.name]));
     const rulesById = new Map<string, RewardRuleInput>(input.rules.map((r) => [r.id, r]));
     const caps: CardCapUsage[] = input.capGroups.map((group) => {
-      const used = capUsed(input.accruals, rulesById, group, card.id, asOfDate);
+      const used = capUsed(input.accruals, rulesById, group, card.id, asOfDate, card.billingDay);
       return {
         capGroupId: group.id,
         name: capNameById.get(group.id) ?? 'Reward cap',
@@ -451,8 +451,17 @@ export class CardsService {
     await tx.sharedLimit.deleteMany({ where: { id: sharedLimitId, cards: { none: {} } } });
   }
 
-  private async assertProductExists(productId: string): Promise<void> {
-    const product = await this.prisma.cardProduct.findUnique({ where: { id: productId } });
+  /** A system product or the user's own; an archived one only stays on a card that already has it (`cardId`). */
+  private async assertProductUsable(productId: string, userId: string, cardId?: string): Promise<void> {
+    const product = await this.prisma.cardProduct.findFirst({
+      where: {
+        id: productId,
+        AND: [
+          { OR: [{ ownerId: null }, { ownerId: userId }] },
+          { OR: [{ archivedAt: null }, ...(cardId ? [{ cards: { some: { id: cardId } } }] : [])] },
+        ],
+      },
+    });
     if (!product) throw new BadRequestException(`No card product with id "${productId}"`);
   }
 

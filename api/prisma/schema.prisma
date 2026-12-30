@@ -47,13 +47,15 @@ enum TransactionSource {
 // ---------- User's own data ----------
 
 model User {
-  id                     String        @id @default(uuid())
-  email                  String        @unique
+  id                     String            @id @default(uuid())
+  email                  String            @unique
   passwordHash           String?
-  utilisationWarnPercent Int           @default(30)
-  createdAt              DateTime      @default(now())
+  utilisationWarnPercent Int               @default(30)
+  createdAt              DateTime          @default(now())
   cards                  Card[]
   sharedLimits           SharedLimit[]
+  cardProducts           CardProduct[]
+  catalogueChanges       CatalogueChange[]
 }
 
 // One credit limit used together by several cards of one user and one bank.
@@ -223,11 +225,23 @@ model RewardAccrual {
 
 // ---------- Shared catalogue (seeded, not per-user) ----------
 
+// A product without an owner is a system product, maintained only by
+// prisma/seed.ts. One with an owner was added in the app by that user, and
+// the seed never touches it.
 model CardProduct {
-  id             String       @id @default(uuid())
+  id             String            @id @default(uuid())
   bank           String
   name           String
   pointsUnitName String? // display label e.g. "CashPoints", "Reward Points"
+  ownerId        String?
+  bankKey        String            @default("") // canonical bank id and normalized name, always set by a database trigger
+  nameKey        String            @default("")
+  network        String?
+  rewardType     RewardType        @default(POINTS)
+  description    String?
+  archivedAt     DateTime?
+  owner          User?             @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  changes        CatalogueChange[]
   capGroups      CapGroup[]
   rewardRules    RewardRule[]
   offers         Offer[]
@@ -235,6 +249,7 @@ model CardProduct {
   cards          Card[]
 
   @@unique([bank, name])
+  @@unique([bankKey, nameKey])
 }
 
 model Category {
@@ -256,16 +271,44 @@ model Merchant {
 }
 
 model CapGroup {
-  id          String       @id @default(uuid())
-  productId   String
-  name        String
-  limit       Int
-  unit        CapUnit
-  period      CapPeriod
-  product     CardProduct  @relation(fields: [productId], references: [id], onDelete: Cascade)
-  rewardRules RewardRule[]
+  id           String           @id @default(uuid())
+  productId    String
+  name         String
+  limit        Int // until the first limitChanges entry; the limit on a date is the latest entry on or before it
+  unit         CapUnit
+  period       CapPeriod
+  product      CardProduct      @relation(fields: [productId], references: [id], onDelete: Cascade)
+  rewardRules  RewardRule[]
+  limitChanges CapLimitChange[]
 
   @@unique([productId, name])
+}
+
+model CapLimitChange {
+  id         String   @id @default(uuid())
+  capGroupId String
+  limit      Int
+  validFrom  DateTime @db.Date
+  capGroup   CapGroup @relation(fields: [capGroupId], references: [id], onDelete: Cascade)
+
+  @@unique([capGroupId, validFrom])
+}
+
+// Who changed what in a custom product, with the configuration before and after.
+model CatalogueChange {
+  id        String      @id @default(uuid())
+  productId String
+  userId    String
+  entity    String // PRODUCT, RULE, CAP, OFFER, POINT_VALUE
+  entityId  String
+  action    String // CREATED, UPDATED, REPLACED, ENDED, REMOVED, ARCHIVED, RESTORED
+  before    Json?
+  after     Json?
+  createdAt DateTime    @default(now())
+  product   CardProduct @relation(fields: [productId], references: [id], onDelete: Restrict)
+  user      User        @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([productId, createdAt])
 }
 
 model RewardRule {
@@ -318,6 +361,7 @@ model Offer {
   requiredPastMonths     Int?
   validFrom              DateTime          @db.Date
   validTo                DateTime?         @db.Date
+  seriesId               String? // id of the first version when this offer replaced another; versions share one monthly use count
   product                CardProduct       @relation(fields: [productId], references: [id], onDelete: Cascade)
   merchant               Merchant          @relation(fields: [merchantId], references: [id], onDelete: Restrict)
   redemptions            OfferRedemption[]

@@ -17,7 +17,7 @@ import {
   type RewardRuleInput,
   type TransactionChargeInput,
 } from '@swipe-smart/rules-engine';
-import type { Card } from '../generated/prisma/client';
+import type { Card, RewardRule } from '../generated/prisma/client';
 import { Prisma } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 
@@ -48,6 +48,27 @@ export interface CardFinancials {
  * surrounding transaction to join.
  */
 type DbClient = PrismaService | Prisma.TransactionClient;
+
+export function toRuleInput(r: RewardRule): RewardRuleInput {
+  return {
+    id: r.id,
+    productId: r.productId,
+    kind: r.kind,
+    rewardType: r.rewardType,
+    priority: r.priority,
+    merchantId: r.merchantId,
+    categoryId: r.categoryId,
+    channel: r.channel,
+    points: r.points,
+    cashbackBps: r.cashbackBps,
+    perAmountPaise: r.perAmountPaise,
+    capGroupId: r.capGroupId,
+    afterCapPoints: r.afterCapPoints,
+    afterCapBps: r.afterCapBps,
+    validFrom: toIsoDate(r.validFrom),
+    validTo: r.validTo ? toIsoDate(r.validTo) : null,
+  };
+}
 
 /**
  * Shared, no-controller module: the single place that turns this card's
@@ -80,6 +101,16 @@ export class TransactionsService {
     if (sorted.length === 0) return;
     await tx.$queryRaw`SELECT id FROM "Card" WHERE id = ANY(${sorted}::text[]) ORDER BY id FOR UPDATE`;
     await tx.$queryRaw`SELECT id FROM "SharedLimit" WHERE id IN (SELECT "sharedLimitId" FROM "Card" WHERE id = ANY(${sorted}::text[])) ORDER BY id FOR UPDATE`;
+  }
+
+  /**
+   * Share-locks the card products these cards are linked to, so rewards are
+   * never computed from rules someone is changing at that moment. Purchases
+   * don't block each other with it; only a catalogue change does. Taken
+   * after lockCards and before lockOffer.
+   */
+  async lockCatalogue(tx: Prisma.TransactionClient, cardIds: readonly string[]): Promise<void> {
+    await tx.$queryRaw`SELECT id FROM "CardProduct" WHERE id IN (SELECT "productId" FROM "Card" WHERE id = ANY(${[...cardIds]}::text[])) ORDER BY id FOR SHARE`;
   }
 
   /**
@@ -151,6 +182,7 @@ export class TransactionsService {
       creditLimitPaise: limitPaise,
       openingOutstandingPaise: card.openingOutstandingPaise,
       openingDate: toIsoDate(card.openingDate),
+      billingDay: card.billingDay,
     };
   }
 
@@ -274,7 +306,10 @@ export class TransactionsService {
 
     const [ruleRows, capGroupRows, offerRows] = await Promise.all([
       client.rewardRule.findMany({ where: { productId: card.productId } }),
-      client.capGroup.findMany({ where: { productId: card.productId } }),
+      client.capGroup.findMany({
+        where: { productId: card.productId },
+        include: { limitChanges: { where: { validFrom: { lte: new Date(asOfDate) } }, orderBy: { validFrom: 'desc' }, take: 1 } },
+      }),
       client.offer.findMany({ where: { productId: card.productId } }),
     ]);
 
@@ -308,28 +343,11 @@ export class TransactionsService {
       }
     }
 
-    const rules: RewardRuleInput[] = ruleRows.map((r) => ({
-      id: r.id,
-      productId: r.productId,
-      kind: r.kind,
-      rewardType: r.rewardType,
-      priority: r.priority,
-      merchantId: r.merchantId,
-      categoryId: r.categoryId,
-      channel: r.channel,
-      points: r.points,
-      cashbackBps: r.cashbackBps,
-      perAmountPaise: r.perAmountPaise,
-      capGroupId: r.capGroupId,
-      afterCapPoints: r.afterCapPoints,
-      afterCapBps: r.afterCapBps,
-      validFrom: toIsoDate(r.validFrom),
-      validTo: r.validTo ? toIsoDate(r.validTo) : null,
-    }));
+    const rules = ruleRows.map(toRuleInput);
     const capGroups: CapGroupInput[] = capGroupRows.map((g) => ({
       id: g.id,
       productId: g.productId,
-      limit: g.limit,
+      limit: g.limitChanges[0]?.limit ?? g.limit,
       unit: g.unit,
       period: g.period,
     }));
@@ -357,11 +375,18 @@ export class TransactionsService {
       reversedPointsEarned: a.reversedPointsEarned,
       reversedCashbackPaise: a.reversedCashbackPaise,
     }));
-    const redemptions: RedemptionRecord[] = redemptionRows.map((r) => ({
-      offerId: r.offerId,
-      purchaseDate: toIsoDate(r.purchase.date),
-      reversedAt: r.reversedAt ? toIsoDate(r.reversedAt) : null,
-    }));
+    // A use of any version of an offer counts for all of them, so changing an
+    // offer mid-month never hands out its monthly uses again.
+    const seriesOf = new Map(offerRows.map((o) => [o.id, o.seriesId ?? o.id]));
+    const redemptions: RedemptionRecord[] = redemptionRows.flatMap((r) =>
+      offerRows
+        .filter((o) => seriesOf.get(o.id) === seriesOf.get(r.offerId))
+        .map((o) => ({
+          offerId: o.id,
+          purchaseDate: toIsoDate(r.purchase.date),
+          reversedAt: r.reversedAt ? toIsoDate(r.reversedAt) : null,
+        })),
+    );
 
     return { card: cardInput, availableCreditPaise, rules, capGroups, accruals, offers, redemptions, pastSpendByOfferId };
   }

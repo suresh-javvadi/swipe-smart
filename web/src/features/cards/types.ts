@@ -81,4 +81,5 @@ export interface CardProduct {
   bank: string;
   name: string;
   pointsUnitName: string | null;
+  archivedAt: string | null;
 }

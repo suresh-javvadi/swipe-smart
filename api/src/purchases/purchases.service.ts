@@ -131,6 +131,7 @@ export class PurchasesService {
     return this.runLocked(async (tx) => {
       const cardIds = dto.legs.map((leg) => leg.cardId);
       await this.transactions.lockCards(tx, cardIds);
+      await this.transactions.lockCatalogue(tx, cardIds);
       if (dto.offerId) await this.transactions.lockOffer(tx, dto.offerId);
 
       const cardsById = await this.loadAndValidateCards(tx, dto, userId);
@@ -188,6 +189,7 @@ export class PurchasesService {
 
       const cardIds = dto.legs.map((leg) => leg.cardId);
       await this.transactions.lockCards(tx, cardIds);
+      await this.transactions.lockCatalogue(tx, cardIds);
       if (dto.offerId) await this.transactions.lockOffer(tx, dto.offerId);
 
       const cardsById = await this.loadAndValidateCards(tx, dto, userId, id);
@@ -428,7 +430,7 @@ export class PurchasesService {
 
       const capGroup = rule.capGroupId ? evalInput.capGroups.find((g) => g.id === rule.capGroupId) ?? null : null;
       const rulesById = new Map(evalInput.rules.map((r) => [r.id, r]));
-      const capRemainingBefore = capGroup ? capRemaining(capGroup, capUsed(evalInput.accruals, rulesById, capGroup, card.id, dto.date)) : null;
+      const capRemainingBefore = capGroup ? capRemaining(capGroup, capUsed(evalInput.accruals, rulesById, capGroup, card.id, dto.date, card.billingDay)) : null;
       const earning = computeEarning(rule, leg.amountPaise, capRemainingBefore);
 
       await tx.rewardAccrual.create({

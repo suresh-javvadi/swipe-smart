@@ -279,12 +279,12 @@ describe('capUsed / capRemaining -- keyed by Purchase.date, never createdAt', ()
 
   it('throws instead of silently miscounting when an accrual\'s purchaseDate is a Date object', () => {
     const badAccruals = [accrual({ purchaseDate: new Date('2026-12-01') as unknown as string, pointsEarned: 400 })];
-    expect(() => capUsed(badAccruals, rulesById, capGroup, 'card-1', '2026-12-27')).toThrow(/periodStart/);
+    expect(() => capUsed(badAccruals, rulesById, capGroup, 'card-1', '2026-12-27')).toThrow(/cap period/);
   });
 
   it('throws instead of silently miscounting when asOfDate is a Date object', () => {
     const accruals = [accrual({ purchaseDate: '2026-12-01', pointsEarned: 400 })];
-    expect(() => capUsed(accruals, rulesById, capGroup, 'card-1', new Date('2026-12-27') as unknown as string)).toThrow(/periodStart/);
+    expect(() => capUsed(accruals, rulesById, capGroup, 'card-1', new Date('2026-12-27') as unknown as string)).toThrow(/cap period/);
   });
 
   // Calendar-month boundary: a purchase one calendar day apart but in a
@@ -319,5 +319,31 @@ describe('capUsed -- a PAISE-unit cap group sums cashbackPaise, never pointsEarn
     ];
     expect(capUsed(accruals, rulesById, paiseCapGroup, 'card-1', '2026-12-27')).toBe(500);
     expect(capRemaining(paiseCapGroup, 500)).toBe(500);
+  });
+});
+
+describe('capUsed -- STATEMENT_CYCLE periods follow the card\'s own billing day', () => {
+  const cycleCap: CapGroupInput = { id: 'cap-1', productId: 'product-1', limit: 1000, unit: 'POINTS', period: 'STATEMENT_CYCLE' };
+  const earnRule = rule({ id: 'earn-rule', capGroupId: 'cap-1' });
+  const rulesById = new Map([[earnRule.id, earnRule]]);
+  const used = (asOfDate: string, billingDay: number | undefined, ...dates: string[]) =>
+    capUsed(dates.map((purchaseDate) => accrual({ purchaseDate, pointsEarned: 100 })), rulesById, cycleCap, 'card-1', asOfDate, billingDay);
+
+  it('runs from the day after one bill up to and including the next billing day, across months', () => {
+    expect(used('2026-12-15', 15, '2026-11-15', '2026-11-16', '2026-12-01', '2026-12-15', '2026-12-16')).toBe(300);
+    expect(used('2026-12-16', 15, '2026-12-15', '2026-12-16', '2027-01-15', '2027-01-16')).toBe(200);
+  });
+
+  it('gives cards with different billing days different cycles', () => {
+    expect(used('2026-12-10', 5, '2026-12-05', '2026-12-06')).toBe(100);
+    expect(used('2026-12-10', 20, '2026-12-05', '2026-12-06')).toBe(200);
+  });
+
+  it('uses the last day of a month too short for the billing day', () => {
+    expect(used('2027-02-28', 31, '2027-01-31', '2027-02-01', '2027-02-28', '2027-03-01')).toBe(200);
+  });
+
+  it('throws without a billing day instead of guessing a cycle', () => {
+    expect(() => used('2026-12-15', undefined, '2026-12-01')).toThrow(/billing day/);
   });
 });

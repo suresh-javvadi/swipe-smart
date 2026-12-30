@@ -12,15 +12,15 @@ export const purchasesApi = api.injectEndpoints({
     }),
     createPurchase: builder.mutation<Purchase, UpsertPurchaseInput>({
       query: (body) => ({ url: '/purchases', method: 'POST', body }),
-      invalidatesTags: ['Purchase', 'Card', 'CardUsage'],
+      invalidatesTags: ['Purchase', 'Card', 'CardUsage', 'CardProduct'],
     }),
     updatePurchase: builder.mutation<Purchase, { id: string; body: UpsertPurchaseInput }>({
       query: ({ id, body }) => ({ url: `/purchases/${id}`, method: 'PATCH', body }),
-      invalidatesTags: ['Purchase', 'Card', 'CardUsage'],
+      invalidatesTags: ['Purchase', 'Card', 'CardUsage', 'CardProduct'],
     }),
     deletePurchase: builder.mutation<void, string>({
       query: (id) => ({ url: `/purchases/${id}`, method: 'DELETE' }),
-      invalidatesTags: ['Purchase', 'Card', 'CardUsage'],
+      invalidatesTags: ['Purchase', 'Card', 'CardUsage', 'CardProduct'],
     }),
     // Read-only: never invalidates anything, because it never writes anything.
     recommendPurchase: builder.mutation<RecommendationResult, RecommendPurchaseInput>({

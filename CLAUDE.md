@@ -673,9 +673,36 @@ At the end of each session, update "Progress" and record any new decision in thi
     restore `Card_sharedLimitId_fkey` before `migrate resolve --rolled-back` and retrying.
   - Tests: rules-engine 128, api 135, real-PostgreSQL 62
     (`shared-limit.concurrency.spec.ts` holds the shared-limit ones).
-- Next: Phase 1 feature modules remaining -- reward cap and offer-use tracking UI, bill
-  due date, excluded-category handling verification, login; frontend for Refunds and
-  Card Payments if a future task asks for it
+- Done (30 Dec 2026): **Axis NEO and card catalogue management** (moved into Phase 1 at the
+  user's request) --
+  - Axis NEO is seeded from Axis's own pages (see Seed data) and linked to the user's card.
+  - `CardProduct.ownerId`: null is a **system** product, owned by `prisma/seed.ts` and
+    read-only in the app (403); otherwise it is the user's own **custom** product. Bank and
+    name are unique across both, by `bankKey` + `nameKey` (filled by a trigger). A future
+    `BankAlias` migration must re-key `CardProduct` too, not just `Card`/`SharedLimit`.
+  - `seed.ts` (`seedCatalogue()`) only adds missing system rows. It never updates one: if an
+    existing system row differs, it aborts and changes nothing. To change a system rate, set
+    `validTo` on the old row in seed.ts (the one update it allows) and add a new row. It
+    skips a product the user already added under the same bank and name, with a warning.
+  - API: `/catalogue/products` (`api/src/catalogue/card-products.*`). Every write locks the
+    CardProduct row FOR UPDATE; purchases take it FOR SHARE (`lockCatalogue`). Lock order is
+    now Purchase, Cards, SharedLimit, **CardProduct**, Offer.
+  - History rule: a change to rates, exclusions or a used cap must start after the last
+    purchase whose reward it could affect. Changing a rule ends the old row and adds a new
+    one. A rule or offer some purchase used can be ended, never removed. `RewardAccrual` is
+    never touched. Every write is kept in `CatalogueChange` with who, when, before and after.
+  - Cap limits are dated (`CapLimitChange`), so one CapGroup keeps its usage when its limit
+    changes. New versions of an offer share `Offer.seriesId`, so uses this month carry over.
+  - `STATEMENT_CYCLE` caps now work: the cycle ends on the card's own billing day, and that
+    day's spending counts towards that day's bill.
+  - Default rule priority is by how specific it is: shop, then category, then the rest (within
+    each, online-only or offline-only comes first). Overlapping rules of equal priority are refused.
+  - Web: Catalogue tab (`web/src/features/catalogue/`). Each form shows a plain-language
+    summary to confirm before saving (`ReviewForm`, `summary.ts`).
+  - Limits: removing an upcoming change does not reopen the version it replaced; offer uses
+    are counted per product, so two cards on one product share an offer's monthly uses.
+  - Tests: rules-engine 132, api 152, real-PostgreSQL 90.
+- Next: Phase 1 login
 - Open questions: none
 
 ## Local dev environment
@@ -691,10 +718,10 @@ At the end of each session, update "Progress" and record any new decision in thi
 - `cd api && npx prisma migrate dev` applies schema changes; if the migration touches
   `RewardAccrual`, re-check the hand-added CHECK constraint at the bottom of the newest
   migration's `migration.sql` survives (Prisma's auto-diff doesn't know about it).
-- `cd api && npx ts-node prisma/seed.ts` reloads the catalogue (upserts, atomic -- safe to
+- `cd api && npx ts-node prisma/seed.ts` adds missing system catalogue rows (atomic -- safe to
   rerun at any time, including after real Cards reference the catalogue).
 - `npm run test:concurrency` (from `api/`) runs real-PostgreSQL concurrency specs
-  (`*.concurrency.spec.ts`, currently just `purchases.concurrency.spec.ts`) against a
+  (`*.concurrency.spec.ts`, including all shared-limit and catalogue specs) against a
   **throwaway** database -- never `swipesmart`. Recreate it any time with:
   `docker exec swipesmart-db psql -U postgres -d postgres -c 'CREATE DATABASE
   swipesmart_concurrency_test;'` then, from `api/`:
@@ -722,6 +749,7 @@ This list is final. New ideas go into Phase 2 or later.
 - Add, edit and remove cards
 - Credit limit, available limit and usage warning
 - Shared credit limit across 2 or more cards (added 30 Dec 2026)
+- Card catalogue: add and manage card products, rules, caps and offers (added 30 Dec 2026)
 - Best card with reason, and split-payment suggestion
 - Transaction add, edit and delete
 - Reward cap and offer-use tracking
@@ -734,11 +762,17 @@ This list is final. New ideas go into Phase 2 or later.
 
 Phase 2: dashboard, missed benefits, SMS paste, statement upload, fee waiver and milestones, due date reminders, points balance and expiry, correcting points to match the bank.
 
-Phase 3: cap and offer alerts, Gmail import, AI offer extraction, offer admin, monthly summary.
+Phase 3: cap and offer alerts, Gmail import, AI offer extraction, monthly summary.
 
 Left out for now: EMI tracking, lounge tracking, RuPay UPI rewards, family or shared cards.
 
-## Data model (approved, built -- see `api/prisma/schema.prisma`, 19 models)
+**Note for if this app is ever published for multiple users:** today a user's own card product
+(e.g. "ICICI Amazon Pay") just encodes one rate they pick themselves (e.g. Amazon Pay ICICI's
+5%/3%/2% split by Prime status -- a single user just enters whichever applies to them). A
+shared/admin-managed catalogue product used by many users would need a real way to vary a rule
+by a per-user attribute like Prime status, not a single fixed rate -- not designed yet.
+
+## Data model (approved, built -- see `api/prisma/schema.prisma`, 21 models)
 - User, Card (billing day + due day, credit limit, opening outstanding + opening date, `archivedAt` for removal)
 - SharedLimit (one credit limit used by several cards, via `Card.sharedLimitId`)
 - OpeningBalanceAdjustment (audit record of every opening balance correction)
@@ -762,7 +796,8 @@ Left out for now: EMI tracking, lounge tracking, RuPay UPI rewards, family or sh
   cap-accounting policy for a null-`ruleId` accrual (e.g. a manual correction that
   should still count toward the cap vs. one that deliberately shouldn't) -- do not
   assume the current silent exclusion is the right behavior for it without checking.
-- CardProduct (the bank's catalogue entry, e.g. "SBI SimplyCLICK"), Category, Merchant
+- CardProduct (the bank's catalogue entry, e.g. "SBI SimplyCLICK"; system or custom), Category, Merchant
+- CapLimitChange (dated limits of a CapGroup), CatalogueChange (audit of custom product changes)
 - CapGroup (shareable cap), RewardRule (EARN/EXCLUDE, `priority`, EXCLUDE always overrides
   EARN; `afterCapBps`, added for the cashback-cap review, is CASHBACK's per-rule
   equivalent of `afterCapPoints`, default 0)
@@ -811,3 +846,17 @@ Collected 24 Dec 2026, partly from review sites. Verify against bank pages befor
 - Swiggy: Rs 120 off orders of Rs 500 or more, 2 uses per month
 - Movies on District: second ticket free up to Rs 200 per month, needs Rs 25,000 spend in the previous 3 months
 - No points: rent, wallet loads, fuel, government, EMI
+
+**Axis NEO** (1 point = 20 paise; from Axis's own terms, checked 30 Dec 2026)
+- 1 point per Rs 200; no cap is published
+- No points: utilities, telecom, education, rent, wallet loads, government, insurance, fuel, cash, gift cards, tolls
+- Zomato: Rs 120 off Rs 499 or more, 2 uses per month
+- Blinkit: 10% off up to Rs 250, minimum Rs 750, once a month
+- Paytm recharge, broadband, DTH: 5% off up to Rs 150, minimum Rs 299, once a month
+- BookMyShow: 10% off up to Rs 100 a month, needs Rs 25,000 spend in the previous 3 months
+- Cleartrip until 30 Nov 2027: flights 7% up to Rs 2,000; hotels 18% up to Rs 4,000, minimum Rs 4,000
+- **Not confirmed:** start dates of the base rate, Blinkit and Paytm offers (30 Dec 2026 used);
+  Cleartrip's terms say both "once a month" and once per offer period (once a month used).
+- **Not modeled:** BookMyShow's spend waiver for new cards, its calendar-month spend window
+  (a rolling 3 months is used), the RuPay UPI exclusion on Zomato and Paytm, activation
+  benefit, dining programme.
