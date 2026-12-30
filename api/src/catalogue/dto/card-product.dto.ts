@@ -1,6 +1,6 @@
 import { ArrayMaxSize, ArrayUnique, IsArray, IsEnum, IsInt, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min, ValidateIf } from 'class-validator';
 import { MAX_PAISE } from '../../cards/dto/create-card.dto';
-import { CapPeriod, CapUnit, Channel, DiscountType, RewardType, RuleKind } from '../../generated/prisma/enums';
+import { CapPeriod, CapUnit, CardNetwork, Channel, DiscountType, RewardType, RuleKind } from '../../generated/prisma/enums';
 
 const IsIsoDate = (field: string) => Matches(/^\d{4}-\d{2}-\d{2}$/, { message: `${field} must be in YYYY-MM-DD format` });
 /** Omitting the field leaves it unset; null is not accepted. */
@@ -15,10 +15,10 @@ export class UpdateCardProductDto {
   @MaxLength(60)
   name!: string;
 
+  /** Suggested when a card of this product is added; never applied to existing cards. */
   @IsOptional()
-  @IsString()
-  @MaxLength(30)
-  network?: string | null;
+  @IsEnum(CardNetwork)
+  network?: CardNetwork | null;
 
   @IsOptional()
   @IsString()

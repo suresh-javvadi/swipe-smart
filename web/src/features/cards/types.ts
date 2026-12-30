@@ -1,3 +1,5 @@
+import type { CardNetwork } from '../../components/cardNetwork';
+
 // Mirrors api/src/cards/cards.service.ts's CardWithFinancials response.
 export interface Card {
   id: string;
@@ -7,6 +9,7 @@ export interface Card {
   bank: string;
   /** Canonical bank id: cards can share a limit only when these match. */
   bankKey: string;
+  network: CardNetwork | null;
   creditLimitPaise: number;
   openingOutstandingPaise: number;
   openingDate: string; // "YYYY-MM-DD"
@@ -31,6 +34,7 @@ export interface Card {
 export interface CreateCardInput {
   name: string;
   bank: string;
+  network?: CardNetwork | null;
   productId?: string;
   /** Omitted when sharedLimitWithCardId is set: the card then uses that card's limit. */
   creditLimitPaise?: number;
@@ -81,5 +85,7 @@ export interface CardProduct {
   bank: string;
   name: string;
   pointsUnitName: string | null;
+  /** Only a suggestion for a new card of this product. */
+  network: CardNetwork | null;
   archivedAt: string | null;
 }

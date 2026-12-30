@@ -702,6 +702,15 @@ At the end of each session, update "Progress" and record any new decision in thi
   - Limits: removing an upcoming change does not reopen the version it replaced; offer uses
     are counted per product, so two cards on one product share an offer's monthly uses.
   - Tests: rules-engine 132, api 152, real-PostgreSQL 90.
+- Done (30 Dec 2026): **card network** -- `CardNetwork` enum (VISA, MASTERCARD, RUPAY, AMEX,
+  DINERS_CLUB, OTHER; null = not specified) on `Card` and `CardProduct`
+  (migration `20261230220000_add_card_network`, which converts the old free-text product value).
+  - `Card.network` is the physical card's own network. `CardProduct.network` is only a default:
+    the add-card form preselects it until the user picks one. The API never copies it, and
+    changing a card's product never changes the card's network.
+  - No reward, offer or recommendation logic reads it. Do not restrict an offer by network
+    without verified terms that say so.
+  - Tests: rules-engine 132, api 166, real-PostgreSQL 93.
 - Next: Phase 1 login
 - Open questions: none
 
@@ -771,6 +780,10 @@ Left out for now: EMI tracking, lounge tracking, RuPay UPI rewards, family or sh
 5%/3%/2% split by Prime status -- a single user just enters whichever applies to them). A
 shared/admin-managed catalogue product used by many users would need a real way to vary a rule
 by a per-user attribute like Prime status, not a single fixed rate -- not designed yet.
+
+Same issue for offers that apply to only one card network: `Card.network` is recorded, but every
+card linked to a product still gets every offer on it. Fix (not built): an optional network on
+Offer/RewardRule, unset meaning any network.
 
 ## Data model (approved, built -- see `api/prisma/schema.prisma`, 21 models)
 - User, Card (billing day + due day, credit limit, opening outstanding + opening date, `archivedAt` for removal)

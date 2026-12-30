@@ -1,4 +1,5 @@
-import { IsInt, IsOptional, IsString, Matches, Max, Min, MinLength, ValidateIf } from 'class-validator';
+import { IsEnum, IsInt, IsOptional, IsString, Matches, Max, Min, MinLength, ValidateIf } from 'class-validator';
+import { CardNetwork } from '../../generated/prisma/enums';
 
 // "YYYY-MM-DD" only -- this is the exact format @swipe-smart/rules-engine
 // requires (see dates.ts). A Date object or any other format is rejected
@@ -16,6 +17,11 @@ export class CreateCardDto {
 
   @Matches(/\S/, { message: 'bank must not be blank' })
   bank!: string;
+
+  /** The physical card's own network; null when not known. Never taken from the linked product. */
+  @IsOptional()
+  @IsEnum(CardNetwork)
+  network?: CardNetwork | null;
 
   /** CardProduct.id, if this card is linked to a known catalogue entry. */
   @IsOptional()

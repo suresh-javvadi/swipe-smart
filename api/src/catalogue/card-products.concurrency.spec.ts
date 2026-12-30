@@ -3,7 +3,7 @@ import { BadRequestException, ConflictException, ForbiddenException, NotFoundExc
 import { PrismaPg } from '@prisma/adapter-pg';
 import { seedCatalogue } from '../../prisma/seed';
 import { CardsService } from '../cards/cards.service';
-import { PrismaClient } from '../generated/prisma/client';
+import { CardNetwork, PrismaClient } from '../generated/prisma/client';
 import type { PrismaService } from '../prisma/prisma.service';
 import { PurchasesService } from '../purchases/purchases.service';
 import { RefundsService } from '../refunds/refunds.service';
@@ -138,9 +138,9 @@ describe('Card catalogue management (real PostgreSQL, throwaway database)', () =
 
     it('edits details and records who changed what', async () => {
       const product = await newProduct();
-      const updated = await s.products.update(product.id, { bank: 'HDFC', name: product.name, network: 'Visa', description: 'Everyday card' });
-      expect(updated).toMatchObject({ network: 'Visa', description: 'Everyday card' });
-      expect(updated.changes[0]).toMatchObject({ entity: 'PRODUCT', action: 'UPDATED', before: { network: null }, after: { network: 'Visa' } });
+      const updated = await s.products.update(product.id, { bank: 'HDFC', name: product.name, network: 'VISA', description: 'Everyday card' });
+      expect(updated).toMatchObject({ network: 'VISA', description: 'Everyday card' });
+      expect(updated.changes[0]).toMatchObject({ entity: 'PRODUCT', action: 'UPDATED', before: { network: null }, after: { network: 'VISA' } });
       expect(updated.changes[0].changedBy).toContain(EMAIL);
     });
 
@@ -198,6 +198,56 @@ describe('Card catalogue management (real PostgreSQL, throwaway database)', () =
       await expect(
         other.cards.create({ name: 'X', bank: 'HDFC', creditLimitPaise: 1, openingDate: '2026-01-01', billingDay: 1, dueDay: 1, productId: product.id }),
       ).rejects.toBeInstanceOf(BadRequestException);
+    });
+  });
+
+  describe('card network', () => {
+    const details = { name: 'Test', bank: 'HDFC', creditLimitPaise: 100_000_000, openingDate: '2026-01-01', billingDay: 5, dueDay: 20 };
+    const stored = async (id: string) => (await db.card.findUniqueOrThrow({ where: { id } })).network;
+
+    it('stores every network, and none, on a card and lets it be changed or cleared', async () => {
+      for (const network of [...Object.values(CardNetwork), null]) {
+        const card = await s.cards.create({ ...details, network });
+        expect(card.network).toBe(network);
+        expect(await stored(card.id)).toBe(network);
+      }
+      const card = await s.cards.create(details);
+      expect(card.network).toBeNull();
+      expect((await s.cards.update(card.id, { network: 'RUPAY' })).network).toBe('RUPAY');
+      expect((await s.cards.update(card.id, { name: 'Renamed' })).network).toBe('RUPAY');
+      expect((await s.cards.update(card.id, { network: null })).network).toBeNull();
+    });
+
+    it('keeps the card\'s own network whatever its product says or becomes', async () => {
+      const visa = await newProduct({ network: 'VISA' });
+      const amex = await newProduct({ network: 'AMEX' });
+      expect(visa.network).toBe('VISA');
+
+      const unknown = await s.cards.create({ ...details, productId: visa.id });
+      const rupay = await s.cards.create({ ...details, productId: visa.id, network: 'RUPAY' });
+      await s.products.update(visa.id, { bank: visa.bank, name: visa.name, network: 'MASTERCARD' });
+      for (const productId of [amex.id, null, visa.id]) {
+        await s.cards.update(unknown.id, { productId });
+        await s.cards.update(rupay.id, { productId });
+        expect(await stored(unknown.id)).toBeNull();
+        expect(await stored(rupay.id)).toBe('RUPAY');
+      }
+    });
+
+    it('changes no recommendation, reward or balance', async () => {
+      const { id: productId } = await newProduct();
+      await s.products.addOffer(productId, offerDto({ usesPerMonth: undefined }));
+      const results = [];
+      for (const network of [null, 'VISA', 'RUPAY'] as const) {
+        const card = await s.cards.create({ ...details, productId, network });
+        const { cardId: _id, cardName: _name, ...recommendation } = (await recommend(card.id, 60_000, '2026-06-10', { merchantId: shop })) as unknown as Record<string, unknown>;
+        const earned = await points(card.id, 60_000, '2026-06-10', { merchantId: shop });
+        const { outstandingPaise, availableCreditPaise, creditLimitPaise } = (await s.cards.findAll(true)).find((c) => c.id === card.id)!;
+        results.push({ recommendation, earned, outstandingPaise, availableCreditPaise, creditLimitPaise });
+      }
+      expect(results[0]).toMatchObject({ earned: 12, outstandingPaise: 60_000, recommendation: { discountPaise: 10_000 } });
+      expect(results[1]).toEqual(results[0]);
+      expect(results[2]).toEqual(results[0]);
     });
   });
 

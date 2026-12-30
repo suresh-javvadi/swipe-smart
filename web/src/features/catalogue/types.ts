@@ -1,5 +1,6 @@
 // Mirrors api/src/catalogue/card-products.service.ts's responses and
 // api/src/catalogue/dto/card-product.dto.ts's inputs.
+import type { CardNetwork } from '../../components/cardNetwork';
 import type { Channel } from '../purchases/types';
 
 export type RewardType = 'POINTS' | 'CASHBACK';
@@ -9,7 +10,7 @@ export interface ProductSummary {
   id: string;
   bank: string;
   name: string;
-  network: string | null;
+  network: CardNetwork | null;
   rewardType: RewardType;
   description: string | null;
   isSystem: boolean;
@@ -102,7 +103,7 @@ export interface Product extends Omit<ProductSummary, 'activeRules' | 'activeOff
 export interface ProductDetailsInput {
   bank: string;
   name: string;
-  network: string | null;
+  network: CardNetwork | null;
   description: string | null;
 }
 

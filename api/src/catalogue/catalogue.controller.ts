@@ -77,7 +77,7 @@ export class CatalogueController {
     const userId = await this.currentUser.getCurrentUserId();
     return this.prisma.cardProduct.findMany({
       where: { OR: [{ ownerId: null }, { ownerId: userId }] },
-      select: { id: true, bank: true, name: true, pointsUnitName: true, archivedAt: true },
+      select: { id: true, bank: true, name: true, pointsUnitName: true, network: true, archivedAt: true },
       orderBy: [{ bank: 'asc' }, { name: 'asc' }],
     });
   }

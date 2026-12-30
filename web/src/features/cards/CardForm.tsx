@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Button, Combobox, ErrorState, Field, Input, Select, StepHeading } from '../../components/ui';
+import { NetworkSelect } from '../../components/cardNetwork';
 import { useListCardProductsQuery, useListCardsQuery, useResolveBankQuery } from './cardsApi';
 import { formatPaiseAsRupees, paiseToRupeesString, rupeesStringToPaise } from './money';
 import type { Card, CreateCardInput, UpdateCardInput } from './types';
@@ -32,6 +33,8 @@ export function CardForm({ initial, onSubmit, onCancel, submitting, serverError 
   const [bank, setBank] = useState(initial?.bank ?? '');
   const [committedBank, setCommittedBank] = useState(''); // the name to look up, set on leaving the field
   const [productId, setProductId] = useState(initial?.productId ?? NO_PRODUCT);
+  const [network, setNetwork] = useState(initial?.network ?? null);
+  const [networkChosen, setNetworkChosen] = useState(!!initial); // a product only suggests a network until then
   const [creditLimit, setCreditLimit] = useState(initial ? paiseToRupeesString(initial.creditLimitPaise) : '');
   const [sharedWith, setSharedWith] = useState(OWN_LIMIT);
   const [openingOutstanding, setOpeningOutstanding] = useState(
@@ -50,6 +53,11 @@ export function CardForm({ initial, onSubmit, onCancel, submitting, serverError 
     !initial && resolvedBank && committedBank === bank.trim() ? (allCards ?? []).filter((c) => c.bankKey === resolvedBank.bankKey) : [];
   const partner = shareOptions.find((c) => c.id === sharedWith);
   const sharedLimitPaise = initial?.sharedLimit ? initial.creditLimitPaise : partner?.creditLimitPaise;
+
+  function selectProduct(id: string) {
+    setProductId(id);
+    if (!networkChosen) setNetwork(products?.find((p) => p.id === id)?.network ?? null);
+  }
 
   function validate(): { input: CreateCardInput | UpdateCardInput } | { errors: FieldErrors } {
     const nextErrors: FieldErrors = {};
@@ -80,6 +88,7 @@ export function CardForm({ initial, onSubmit, onCancel, submitting, serverError 
       input: {
         name: name.trim(),
         bank: bank.trim(),
+        network,
         ...(productIdValue !== undefined && { productId: productIdValue }),
         ...(sharedLimitPaise === undefined && !limitUnchanged && { creditLimitPaise: creditLimitPaise! }),
         ...(partner && { sharedLimitWithCardId: partner.id }),
@@ -123,7 +132,7 @@ export function CardForm({ initial, onSubmit, onCancel, submitting, serverError 
               id="productId"
               items={(products ?? []).filter((p) => !p.archivedAt || p.id === initial?.productId).map((p) => ({ id: p.id, label: `${p.bank} ${p.name}` }))}
               value={productId}
-              onSelect={(id) => setProductId(id)}
+              onSelect={selectProduct}
               placeholder="Search by bank or product name…"
               loading={productsLoading}
               emptyText="No card products in the catalogue yet."
@@ -132,12 +141,23 @@ export function CardForm({ initial, onSubmit, onCancel, submitting, serverError 
           {productId !== NO_PRODUCT && (
             <button
               type="button"
-              onClick={() => setProductId(NO_PRODUCT)}
+              onClick={() => selectProduct(NO_PRODUCT)}
               className="self-start text-xs font-medium text-slate-500 hover:text-slate-700 hover:underline"
             >
               Don't track reward caps/offers for this card
             </button>
           )}
+        </Field>
+
+        <Field label="Card network" htmlFor="network">
+          <NetworkSelect
+            id="network"
+            value={network}
+            onChange={(next) => {
+              setNetwork(next);
+              setNetworkChosen(true);
+            }}
+          />
         </Field>
 
         <div className="border-t border-slate-100 pt-2.5">

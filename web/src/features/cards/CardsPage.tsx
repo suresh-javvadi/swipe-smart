@@ -1,6 +1,7 @@
 import { useMemo, useState, type ComponentType, type ReactNode, type SVGProps } from 'react';
 import { ArchiveIcon, LinkIcon, PaymentIcon, PencilIcon, PlusIcon, UsageIcon } from '../../components/icons';
 import { Badge, Button, Card, CheckboxLabel, Checkbox, CreditCardFace, EmptyState, ErrorState, ListSkeleton, Modal, PageHeader } from '../../components/ui';
+import { NetworkMark } from '../../components/cardNetwork';
 import { CardForm } from './CardForm';
 import { CardUsagePanel } from './CardUsagePanel';
 import { SharedLimitPanel } from './SharedLimitPanel';
@@ -227,6 +228,7 @@ export function CardsPage() {
                     name={card.name}
                     muted={!!card.archivedAt}
                     square
+                    networkMark={card.network && <NetworkMark network={card.network} />}
                     availableLabel="Available credit"
                     availableValue={formatPaiseAsRupees(card.availableCreditPaise)}
                     stats={[

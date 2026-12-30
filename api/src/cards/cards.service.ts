@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { capRemaining, capUsed, daysUntilDue, nextDueDate, toIsoDate, usesThisMonth, type RewardRuleInput } from '@swipe-smart/rules-engine';
-import type { Card } from '../generated/prisma/client';
+import type { Card, CardNetwork } from '../generated/prisma/client';
 import { Prisma } from '../generated/prisma/client';
 import { readSnapshot, runLocked } from '../common/locked-transaction';
 import { PrismaService } from '../prisma/prisma.service';
@@ -19,6 +19,8 @@ export interface CardWithFinancials extends CardFinancials {
   bank: string;
   /** Canonical bank id: cards can share a limit only when these match. */
   bankKey: string;
+  /** The physical card's own network, independent of the linked product's default. */
+  network: CardNetwork | null;
   openingOutstandingPaise: number;
   openingDate: string;
   /** True once the opening balance can only be changed through adjustOpeningBalance. */
@@ -99,6 +101,7 @@ export class CardsService {
           productId: dto.productId ?? null,
           name: dto.name,
           bank: dto.bank,
+          network: dto.network ?? null,
           creditLimitPaise: sharedLimitId ? null : dto.creditLimitPaise,
           sharedLimitId,
           openingOutstandingPaise: dto.openingOutstandingPaise ?? 0,
@@ -155,6 +158,7 @@ export class CardsService {
         data: {
           ...(dto.name !== undefined && { name: dto.name }),
           ...(dto.bank !== undefined && { bank: dto.bank }),
+          ...(dto.network !== undefined && { network: dto.network }),
           ...(dto.productId !== undefined && { productId: dto.productId }),
           ...(dto.creditLimitPaise !== undefined && { creditLimitPaise: dto.creditLimitPaise }),
           ...(dto.openingOutstandingPaise !== undefined && { openingOutstandingPaise: dto.openingOutstandingPaise }),
@@ -494,6 +498,7 @@ export class CardsService {
       name: card.name,
       bank: card.bank,
       bankKey: card.bankKey,
+      network: card.network,
       openingOutstandingPaise: card.openingOutstandingPaise,
       openingDate: toIsoDate(card.openingDate),
       openingBalanceLocked: await this.isOpeningBalanceLocked(card, client),

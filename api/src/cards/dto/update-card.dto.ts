@@ -1,4 +1,5 @@
-import { IsInt, IsOptional, IsString, Matches, Max, Min, MinLength, ValidateIf } from 'class-validator';
+import { IsEnum, IsInt, IsOptional, IsString, Matches, Max, Min, MinLength, ValidateIf } from 'class-validator';
+import { CardNetwork } from '../../generated/prisma/enums';
 import { MAX_PAISE } from './create-card.dto';
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -15,6 +16,11 @@ export class UpdateCardDto {
   @ValidateIf((_, value) => value !== undefined)
   @Matches(/\S/, { message: 'bank must not be blank' })
   bank?: string;
+
+  /** Omitted leaves it unchanged, whatever else changes; null means not known. */
+  @IsOptional()
+  @IsEnum(CardNetwork)
+  network?: CardNetwork | null;
 
   // Undefined (omitted) means "leave unchanged"; null means "unlink the
   // product" -- @IsOptional() treats both null and undefined as "skip

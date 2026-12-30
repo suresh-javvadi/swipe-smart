@@ -44,6 +44,19 @@ enum TransactionSource {
   EMAIL
 }
 
+// Null means "not specified" everywhere this is used. On Card it is the
+// physical card's own network; on CardProduct it is only a default/
+// suggestion for a new card of that product, never enforced or copied
+// onto a card automatically -- see the Card.network field comment.
+enum CardNetwork {
+  VISA
+  MASTERCARD
+  RUPAY
+  AMEX
+  DINERS_CLUB
+  OTHER
+}
+
 // ---------- User's own data ----------
 
 model User {
@@ -114,6 +127,12 @@ model Card {
   name                    String
   bank                    String
   bankKey                 String                     @default("") // canonical bank id, always set by a database trigger
+  // The physical card's actual network. Set independently of the linked
+  // product -- changing productId never writes or clears this, and
+  // creating a card never copies CardProduct.network onto it automatically;
+  // the user picks it (or leaves it unset) themselves. Not read by any
+  // reward or recommendation logic yet (see CLAUDE.md's network-offer note).
+  network                 CardNetwork?
   billingDay              Int
   dueDay                  Int
   creditLimitPaise        Int? // null exactly when sharedLimitId is set (CHECK constraint)
@@ -236,7 +255,9 @@ model CardProduct {
   ownerId        String?
   bankKey        String            @default("") // canonical bank id and normalized name, always set by a database trigger
   nameKey        String            @default("")
-  network        String?
+  // A default/suggested network for a new card of this product -- never
+  // enforced on, or copied onto, any particular Card. See Card.network.
+  network        CardNetwork?
   rewardType     RewardType        @default(POINTS)
   description    String?
   archivedAt     DateTime?

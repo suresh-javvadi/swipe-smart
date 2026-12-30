@@ -244,6 +244,7 @@ export function CreditCardFace({
   name,
   muted,
   square = false,
+  networkMark,
   availableLabel,
   availableValue,
   stats,
@@ -253,6 +254,8 @@ export function CreditCardFace({
   muted?: boolean;
   /** When embedded above a white body, keep the bottom edge square so the two sections read as one card. */
   square?: boolean;
+  /** Top-right corner; a plain chip shape when there is none. */
+  networkMark?: ReactNode;
   /** Shown in the card face's otherwise-empty middle, e.g. "Available credit" + a formatted amount. */
   availableLabel?: string;
   availableValue?: string;
@@ -274,7 +277,7 @@ export function CreditCardFace({
       />
       <div className="relative flex items-start justify-between">
         <span className="text-xs font-medium uppercase tracking-wide text-white/80">{bank}</span>
-        <span className="h-5 w-7 rounded-[4px] bg-white/25" aria-hidden="true" />
+        {networkMark || <span className="h-5 w-7 rounded-[4px] bg-white/25" aria-hidden="true" />}
       </div>
       {availableValue && (
         <div className="relative">

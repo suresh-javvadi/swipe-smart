@@ -108,7 +108,7 @@ export class CardProductsService {
             ownerId: userId,
             bank: dto.bank.trim(),
             name: dto.name.trim(),
-            network: dto.network?.trim() || null,
+            network: dto.network ?? null,
             description: dto.description?.trim() || null,
             rewardType: dto.rewardType,
             pointsUnitName: isPoints ? 'Reward Points' : null,
@@ -142,7 +142,7 @@ export class CardProductsService {
           data: {
             bank: dto.bank.trim(),
             name: dto.name.trim(),
-            ...(dto.network !== undefined && { network: dto.network?.trim() || null }),
+            ...(dto.network !== undefined && { network: dto.network }),
             ...(dto.description !== undefined && { description: dto.description?.trim() || null }),
           },
         });

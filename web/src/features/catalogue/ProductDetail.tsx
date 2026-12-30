@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { errorMessage } from '../../app/errors';
+import { networkLabel } from '../../components/cardNetwork';
 import { Badge, Button, Card, ErrorState, InlineError, ListSkeleton, Modal } from '../../components/ui';
 import { useChangeProductMutation, useGetProductQuery } from './catalogueApi';
 import type { ProductWrite } from './catalogueApi';
@@ -130,7 +131,7 @@ function ProductSections({ product }: { product: Product }) {
           <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
             <Badge tone={product.isSystem ? 'neutral' : 'success'}>{product.isSystem ? 'Built in' : 'Added by you'}</Badge>
             <Badge>{product.rewardType === 'POINTS' ? 'Points' : 'Cashback'}</Badge>
-            {product.network && <Badge>{product.network}</Badge>}
+            {product.network && <Badge>{networkLabel(product.network)}</Badge>}
             {product.archivedAt && <Badge tone="warning">Archived</Badge>}
             <span className="text-xs text-slate-500">{product.linkedCards === 1 ? '1 card linked' : `${product.linkedCards} cards linked`}</span>
           </div>

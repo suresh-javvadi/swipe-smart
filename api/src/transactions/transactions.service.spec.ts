@@ -12,6 +12,7 @@ function card(overrides: Partial<Record<string, unknown>> = {}) {
     name: 'My Card',
     bank: 'SBI',
     bankKey: 'sbi',
+    network: null,
     creditLimitPaise: 100_000_00 as number | null,
     openingOutstandingPaise: 0,
     openingDate: new Date('2026-01-01T00:00:00.000Z'),

@@ -1,5 +1,6 @@
 // Plain-language descriptions of catalogue data, used on the product page,
 // in the history, and for the review step before anything is saved.
+import { networkLabel, type CardNetwork } from '../../components/cardNetwork';
 import type { Cap, CapPeriod, CapUnit, CatalogueChange, OfferFields, Product, RuleFields } from './types';
 import { bpsToPercentString } from './values';
 
@@ -126,7 +127,7 @@ export function changeSide(change: CatalogueChange, side: 'before' | 'after'): s
         value.effectiveFrom ? ` from ${dateText(value.effectiveFrom as string)}` : ''
       }`;
     case 'PRODUCT':
-      return [value.bank, value.name, value.network, value.description].filter(Boolean).join(', ');
+      return [value.bank, value.name, value.network && networkLabel(value.network as CardNetwork), value.description].filter(Boolean).join(', ');
   }
 }
 

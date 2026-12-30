@@ -23,6 +23,7 @@ function baseCardRow(overrides: Partial<Record<string, unknown>> = {}) {
     name: 'My SimplyCLICK',
     bank: 'SBI',
     bankKey: 'sbi',
+    network: null,
     sharedLimitId: null,
     creditLimitPaise: 100_000_00,
     openingOutstandingPaise: 0,

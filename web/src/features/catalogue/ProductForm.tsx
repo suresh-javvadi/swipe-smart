@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { AmountInput, Field, Input, SegmentedControl, Select } from '../../components/ui';
+import { NetworkSelect, networkLabel } from '../../components/cardNetwork';
+import { AmountInput, Field, Input, SegmentedControl } from '../../components/ui';
 import { rupeesStringToPaise } from '../cards/money';
 import { useListCategoriesQuery } from '../purchases/purchasesApi';
 import { useChangeProductMutation, useCreateProductMutation } from './catalogueApi';
@@ -9,18 +10,16 @@ import { dateText, listText, pointValueSentence, rateText } from './summary';
 import type { CreateProductInput, Product, ProductDetailsInput, RewardType } from './types';
 import { parseCount, parseOptionalRupees, parsePercent, today } from './values';
 
-const NETWORKS = ['Visa', 'Mastercard', 'RuPay', 'American Express', 'Diners Club'];
-
 function useDetails(initial?: Product) {
   const [bank, setBank] = useState(initial?.bank ?? '');
   const [name, setName] = useState(initial?.name ?? '');
-  const [network, setNetwork] = useState(initial?.network ?? '');
+  const [network, setNetwork] = useState(initial?.network ?? null);
   const [description, setDescription] = useState(initial?.description ?? '');
 
   const build = (): ProductDetailsInput | string => {
     if (!bank.trim()) return 'Enter the bank.';
     if (!name.trim()) return 'Enter the card name.';
-    return { bank: bank.trim(), name: name.trim(), network: network || null, description: description.trim() || null };
+    return { bank: bank.trim(), name: name.trim(), network, description: description.trim() || null };
   };
   const fields = (
     <>
@@ -33,13 +32,8 @@ function useDetails(initial?: Product) {
         </Field>
       </div>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <Field label="Network (optional)" htmlFor="product-network">
-          <Select id="product-network" value={network} onChange={(e) => setNetwork(e.target.value)}>
-            <option value="">Not set</option>
-            {NETWORKS.map((n) => (
-              <option key={n}>{n}</option>
-            ))}
-          </Select>
+        <Field label="Default network" htmlFor="product-network" hint="Suggested when adding a card">
+          <NetworkSelect id="product-network" value={network} onChange={setNetwork} />
         </Field>
         <Field label="Description (optional)" htmlFor="product-description">
           <Input id="product-description" maxLength={500} value={description} onChange={(e) => setDescription(e.target.value)} />
@@ -56,7 +50,7 @@ export function EditProductForm({ product, onDone }: { product: Product; onDone:
   return (
     <ReviewForm
       build={details.build}
-      summarize={(input) => [`${input.bank} ${input.name}`, `Network: ${input.network ?? 'not set'}`, ...(input.description ? [input.description] : [])]}
+      summarize={(input) => [`${input.bank} ${input.name}`, `Default network: ${input.network ? networkLabel(input.network) : 'not specified'}`, ...(input.description ? [input.description] : [])]}
       save={(body) => change({ id: product.id, path: '', method: 'PATCH', body }).unwrap()}
       onDone={onDone}
     >
@@ -101,7 +95,7 @@ export function CreateProductForm({ onDone, onCreated }: { onDone: () => void; o
     const names = (categories ?? []).filter((c) => input.excludedCategoryIds?.includes(c.id)).map((c) => c.name);
     const rate = rateText({ rewardType: input.rewardType, points: input.points ?? 0, perAmountPaise: input.perAmountPaise ?? 0, cashbackBps: input.cashbackBps ?? 0 });
     return [
-      `${input.bank} ${input.name}${input.network ? ` (${input.network})` : ''}`,
+      `${input.bank} ${input.name}${input.network ? ` (${networkLabel(input.network)})` : ''}`,
       `${rate} spent on all eligible purchases, from ${dateText(input.effectiveFrom)}.`,
       names.length > 0 ? `No rewards on ${listText(names)}.` : 'No spending is excluded.',
       ...(input.rewardType === 'CASHBACK' ? [] : [input.paisePerPoint ? pointValueSentence(input.paisePerPoint) : 'Point value not set, so points will not count when cards are compared.']),

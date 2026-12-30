@@ -13,6 +13,7 @@ const offer = { merchantId: id, title: 'Offer', discountType: 'FLAT', discountVa
 describe('card product input validation', () => {
   it.each([
     [CreateCardProductDto, product],
+    [CreateCardProductDto, { ...product, network: 'RUPAY' }],
     [UpsertRuleDto, rule],
     [UpsertOfferDto, offer],
   ])('accepts a valid %p', async (dto, value) => {
@@ -22,6 +23,7 @@ describe('card product input validation', () => {
   it.each<[string, new () => object, object]>([
     ['a blank name', CreateCardProductDto, { ...product, name: '  ' }],
     ['an unknown reward type', CreateCardProductDto, { ...product, rewardType: 'MILES' }],
+    ['an unknown network', CreateCardProductDto, { ...product, network: 'Visa' }],
     ['fractional basis points', CreateCardProductDto, { ...product, cashbackBps: 1.5 }],
     ['cashback over 100%', CreateCardProductDto, { ...product, cashbackBps: 10_001 }],
     ['an owner sent by the client', CreateCardProductDto, { ...product, ownerId: null }],
