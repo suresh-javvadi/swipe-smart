@@ -24,7 +24,7 @@ export class CardPaymentsController {
 
   @Delete(':id')
   @HttpCode(204)
-  remove(@Param('id') id: string) {
-    return this.payments.remove(id);
+  remove(@Param('id') id: string, @Query('confirmOverLimit') confirmOverLimit?: string) {
+    return this.payments.remove(id, confirmOverLimit === 'true');
   }
 }

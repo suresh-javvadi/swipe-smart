@@ -15,6 +15,7 @@ import {
 } from '@swipe-smart/rules-engine';
 import type { Card } from '../generated/prisma/client';
 import { Prisma } from '../generated/prisma/client';
+import { readSnapshot } from '../common/locked-transaction';
 import { PrismaService } from '../prisma/prisma.service';
 import { TransactionsService } from '../transactions/transactions.service';
 import { CurrentUserService } from '../users/current-user.service';
@@ -54,14 +55,19 @@ export class PurchasesService {
    * Never creates a Purchase or Transaction -- this method contains no
    * write call at all, so it needs none of create/update's locking: two
    * concurrent recommendations can't corrupt anything because neither
-   * one writes.
+   * one writes. It reads one snapshot so all cards are compared as of the
+   * same moment.
    */
   async recommend(dto: RecommendPurchaseDto): Promise<RecommendationResult> {
     const userId = await this.currentUser.getCurrentUserId();
     await this.assertCategoryExists(dto.categoryId);
     if (dto.merchantId) await this.assertMerchantExists(dto.merchantId);
 
-    const cards = await this.prisma.card.findMany({ where: { userId, archivedAt: null } });
+    return readSnapshot(this.prisma, (tx) => this.rankAllCards(tx, dto, userId));
+  }
+
+  private async rankAllCards(tx: Prisma.TransactionClient, dto: RecommendPurchaseDto, userId: string): Promise<RecommendationResult> {
+    const cards = await tx.card.findMany({ where: { userId, archivedAt: null } });
     const ctx = { merchantId: dto.merchantId ?? null, categoryId: dto.categoryId, channel: dto.channel, date: dto.date };
 
     const pointValuePaiseByCardId: Record<string, number> = {};
@@ -89,10 +95,10 @@ export class PurchasesService {
         continue;
       }
 
-      const evalInput = await this.transactions.buildCardEvaluationInput(card, dto.date);
+      const evalInput = await this.transactions.buildCardEvaluationInput(card, dto.date, undefined, tx);
       availableCreditByCardId[card.id] = evalInput.availableCreditPaise;
       if (card.productId) {
-        pointValuePaiseByCardId[card.id] = await this.transactions.latestPointValuePaise(card.productId, dto.date);
+        pointValuePaiseByCardId[card.id] = await this.transactions.latestPointValuePaise(card.productId, dto.date, tx);
       }
       const rec = evaluateCard(evalInput, ctx, dto.amountPaise);
       recommendations.push({
@@ -108,7 +114,7 @@ export class PurchasesService {
     let splitSuggestion: { cardId: string; amountPaise: number }[] | null = null;
     if (!ranked[0]?.canAfford) {
       splitSuggestion = suggestSplit(
-        cards.map((c) => ({ cardId: c.id, availableCreditPaise: availableCreditByCardId[c.id] })),
+        cards.map((c) => ({ cardId: c.id, availableCreditPaise: availableCreditByCardId[c.id], sharedLimitId: c.sharedLimitId })),
         dto.amountPaise,
       );
     }
@@ -341,12 +347,18 @@ export class PurchasesService {
       }
     }
 
+    // Legs on cards sharing one limit are checked together: each could fit
+    // on its own while their sum overspends the limit.
+    const legTotalByLimit = new Map<string, number>();
     for (const leg of dto.legs) {
       const card = cardsById.get(leg.cardId)!;
+      const limitKey = card.sharedLimitId ?? card.id;
+      const legTotal = (legTotalByLimit.get(limitKey) ?? 0) + leg.amountPaise;
+      legTotalByLimit.set(limitKey, legTotal);
       const availableCreditPaise = await this.transactions.computeAvailableCredit(card, { excludePurchaseId }, tx);
-      if (leg.amountPaise > availableCreditPaise) {
+      if (legTotal > availableCreditPaise) {
         throw new BadRequestException(
-          `Card "${card.name}" has only ${availableCreditPaise} paise available credit, which is less than the ${leg.amountPaise} paise allocated to it`,
+          `Card "${card.name}" has only ${availableCreditPaise} paise available credit, which is less than the ${legTotal} paise allocated to ${legTotal === leg.amountPaise ? 'it' : 'the cards sharing its limit'}`,
         );
       }
     }

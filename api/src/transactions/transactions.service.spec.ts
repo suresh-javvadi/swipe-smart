@@ -11,11 +11,13 @@ function card(overrides: Partial<Record<string, unknown>> = {}) {
     productId: null as string | null,
     name: 'My Card',
     bank: 'SBI',
-    creditLimitPaise: 100_000_00,
+    bankKey: 'sbi',
+    creditLimitPaise: 100_000_00 as number | null,
     openingOutstandingPaise: 0,
     openingDate: new Date('2026-01-01T00:00:00.000Z'),
     billingDay: 5,
     dueDay: 20,
+    sharedLimitId: null as string | null,
     archivedAt: null,
     createdAt: new Date('2026-01-01T00:00:00.000Z'),
     updatedAt: new Date('2026-01-01T00:00:00.000Z'),
@@ -47,16 +49,58 @@ describe('TransactionsService', () => {
     service = moduleRef.get(TransactionsService);
   });
 
+  describe('shared credit limit', () => {
+    const shared = (overrides = {}) => card({ sharedLimitId: 'shared-1', creditLimitPaise: null, ...overrides }) as any;
+
+    beforeEach(() => {
+      prisma.sharedLimit = {
+        findUniqueOrThrow: jest.fn().mockResolvedValue({
+          id: 'shared-1',
+          limitPaise: 50_000_00,
+          cards: [shared({ id: 'card-2', name: 'Other', bank: 'HDFC', openingOutstandingPaise: 10_000_00 })],
+        }),
+      };
+      prisma.transaction.findMany.mockImplementation(({ where }: any) =>
+        Promise.resolve(
+          where.cardId === CARD_ID ? [{ amountPaise: 5_000_00, purchase: { date: new Date('2026-02-01T00:00:00.000Z') } }] : [],
+        ),
+      );
+    });
+
+    it('subtracts the outstanding of every card sharing the limit', async () => {
+      await expect(service.computeAvailableCredit(shared())).resolves.toBe(35_000_00);
+    });
+
+    it('reports own outstanding but shared limit, availability and utilisation', async () => {
+      await expect(service.computeCardFinancials(shared(), 30)).resolves.toEqual({
+        creditLimitPaise: 50_000_00,
+        outstandingPaise: 5_000_00,
+        availableCreditPaise: 35_000_00,
+        utilisationPercent: 30,
+        isOverWarning: true,
+        sharedLimit: { otherCards: [{ id: 'card-2', name: 'Other', bank: 'HDFC' }], totalOutstandingPaise: 15_000_00 },
+      });
+    });
+
+    it('feeds the shared availability into recommendations', async () => {
+      const input = await service.buildCardEvaluationInput(shared(), '2026-06-15');
+      expect(input.availableCreditPaise).toBe(35_000_00);
+    });
+  });
+
   describe('lockCards / lockOffer / lockPurchase', () => {
-    it('lockCards dedupes and sorts ids before issuing one FOR UPDATE query', async () => {
+    it('lockCards dedupes and sorts ids, locking the cards and then any limit they share', async () => {
       const tx: any = { $queryRaw: jest.fn().mockResolvedValue([]) };
 
       await service.lockCards(tx, ['card-2', 'card-1', 'card-2']);
 
-      expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
-      const [strings, ...values] = tx.$queryRaw.mock.calls[0];
-      expect(strings.join('?')).toContain('FOR UPDATE');
-      expect(values).toEqual([['card-1', 'card-2']]);
+      expect(tx.$queryRaw).toHaveBeenCalledTimes(2);
+      const tables = ['FROM "Card"', 'FROM "SharedLimit"'];
+      tx.$queryRaw.mock.calls.forEach(([strings, ...values]: [string[], ...unknown[]], i: number) => {
+        expect(strings.join('?')).toContain(`SELECT id ${tables[i]}`);
+        expect(strings.join('?')).toContain('FOR UPDATE');
+        expect(values).toEqual([['card-1', 'card-2']]);
+      });
     });
 
     it('lockCards makes no query at all for an empty list', async () => {

@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { Button, Combobox, ErrorState, Field, Input, StepHeading } from '../../components/ui';
-import { useListCardProductsQuery } from './cardsApi';
-import { paiseToRupeesString, rupeesStringToPaise } from './money';
+import { Button, Combobox, ErrorState, Field, Input, Select, StepHeading } from '../../components/ui';
+import { useListCardProductsQuery, useListCardsQuery, useResolveBankQuery } from './cardsApi';
+import { formatPaiseAsRupees, paiseToRupeesString, rupeesStringToPaise } from './money';
 import type { Card, CreateCardInput, UpdateCardInput } from './types';
 
 interface CardFormProps {
@@ -25,12 +25,15 @@ interface FieldErrors {
 }
 
 const NO_PRODUCT = '';
+const OWN_LIMIT = '';
 
 export function CardForm({ initial, onSubmit, onCancel, submitting, serverError }: CardFormProps) {
   const [name, setName] = useState(initial?.name ?? '');
   const [bank, setBank] = useState(initial?.bank ?? '');
+  const [committedBank, setCommittedBank] = useState(''); // the name to look up, set on leaving the field
   const [productId, setProductId] = useState(initial?.productId ?? NO_PRODUCT);
   const [creditLimit, setCreditLimit] = useState(initial ? paiseToRupeesString(initial.creditLimitPaise) : '');
+  const [sharedWith, setSharedWith] = useState(OWN_LIMIT);
   const [openingOutstanding, setOpeningOutstanding] = useState(
     initial ? paiseToRupeesString(initial.openingOutstandingPaise) : '0.00',
   );
@@ -40,6 +43,13 @@ export function CardForm({ initial, onSubmit, onCancel, submitting, serverError 
   const [errors, setErrors] = useState<FieldErrors>({});
 
   const { data: products, isLoading: productsLoading, isError: productsError, refetch: refetchProducts } = useListCardProductsQuery();
+  const { data: allCards } = useListCardsQuery({ includeArchived: false });
+  // Sharing can be chosen here only for a new card; an existing card has its own "Shared limit" dialog.
+  const { currentData: resolvedBank } = useResolveBankQuery(committedBank, { skip: !!initial || !committedBank });
+  const shareOptions =
+    !initial && resolvedBank && committedBank === bank.trim() ? (allCards ?? []).filter((c) => c.bankKey === resolvedBank.bankKey) : [];
+  const partner = shareOptions.find((c) => c.id === sharedWith);
+  const sharedLimitPaise = initial?.sharedLimit ? initial.creditLimitPaise : partner?.creditLimitPaise;
 
   function validate(): { input: CreateCardInput | UpdateCardInput } | { errors: FieldErrors } {
     const nextErrors: FieldErrors = {};
@@ -50,7 +60,7 @@ export function CardForm({ initial, onSubmit, onCancel, submitting, serverError 
 
     if (!name.trim()) nextErrors.name = 'Name is required.';
     if (!bank.trim()) nextErrors.bank = 'Bank is required.';
-    if (creditLimitPaise === null || creditLimitPaise <= 0) nextErrors.creditLimit = 'Enter a credit limit greater than 0.';
+    if (sharedLimitPaise === undefined && (creditLimitPaise === null || creditLimitPaise <= 0)) nextErrors.creditLimit = 'Enter a credit limit greater than 0.';
     if (openingOutstandingPaise === null) nextErrors.openingOutstanding = 'Enter a non-negative amount.';
     if (!/^\d{4}-\d{2}-\d{2}$/.test(openingDate)) nextErrors.openingDate = 'Pick an opening date.';
     if (!Number.isInteger(billingDayNum) || billingDayNum < 1 || billingDayNum > 31) nextErrors.billingDay = 'Billing day must be 1-31.';
@@ -64,17 +74,20 @@ export function CardForm({ initial, onSubmit, onCancel, submitting, serverError 
     // picked, matching CreateCardDto's optional (not nullable) field.
     const productIdValue = productId === NO_PRODUCT ? (initial ? null : undefined) : productId;
 
+    const limitUnchanged = initial !== undefined && creditLimitPaise === initial.creditLimitPaise;
+
     return {
       input: {
         name: name.trim(),
         bank: bank.trim(),
         ...(productIdValue !== undefined && { productId: productIdValue }),
-        creditLimitPaise: creditLimitPaise!,
-        openingOutstandingPaise: openingOutstandingPaise!,
-        openingDate,
+        ...(sharedLimitPaise === undefined && !limitUnchanged && { creditLimitPaise: creditLimitPaise! }),
+        ...(partner && { sharedLimitWithCardId: partner.id }),
+        ...(openingOutstandingPaise !== initial?.openingOutstandingPaise && { openingOutstandingPaise: openingOutstandingPaise! }),
+        ...(openingDate !== initial?.openingDate && { openingDate }),
         billingDay: billingDayNum,
         dueDay: dueDayNum,
-      },
+      } as CreateCardInput | UpdateCardInput,
     };
   }
 
@@ -99,7 +112,7 @@ export function CardForm({ initial, onSubmit, onCancel, submitting, serverError 
             <Input id="name" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. My SimplyCLICK" />
           </Field>
           <Field label="Bank" htmlFor="bank" error={errors.bank}>
-            <Input id="bank" value={bank} onChange={(e) => setBank(e.target.value)} placeholder="e.g. SBI" />
+            <Input id="bank" value={bank} onChange={(e) => setBank(e.target.value)} onBlur={() => setCommittedBank(bank.trim())} placeholder="e.g. SBI" />
           </Field>
         </div>
 
@@ -129,22 +142,52 @@ export function CardForm({ initial, onSubmit, onCancel, submitting, serverError 
 
         <div className="border-t border-slate-100 pt-2.5">
           <StepHeading step={2} title="Credit limit &amp; opening balance" />
+          {shareOptions.length > 0 && (
+            <div className="mt-2">
+              <Field label="Shares its limit with" htmlFor="sharedWith">
+                <Select id="sharedWith" value={partner ? sharedWith : OWN_LIMIT} onChange={(e) => setSharedWith(e.target.value)}>
+                  <option value={OWN_LIMIT}>No other card (own limit)</option>
+                  {shareOptions.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.bank} {c.name}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+            </div>
+          )}
           <div className="mt-2 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-            <Field label="Credit limit (₹)" htmlFor="creditLimit" error={errors.creditLimit}>
-              <Input id="creditLimit" inputMode="decimal" value={creditLimit} onChange={(e) => setCreditLimit(e.target.value)} />
-            </Field>
+            {sharedLimitPaise === undefined ? (
+              <Field label="Credit limit (₹)" htmlFor="creditLimit" error={errors.creditLimit}>
+                <Input id="creditLimit" inputMode="decimal" value={creditLimit} onChange={(e) => setCreditLimit(e.target.value)} />
+              </Field>
+            ) : (
+              <Field
+                label="Shared limit"
+                htmlFor="creditLimit"
+                hint={initial ? 'Change it with the Limit button on the card' : 'This card will use the existing limit'}
+              >
+                <Input id="creditLimit" value={formatPaiseAsRupees(sharedLimitPaise)} disabled />
+              </Field>
+            )}
             <Field label="Opening outstanding (₹)" htmlFor="openingOutstanding" error={errors.openingOutstanding}>
               <Input
                 id="openingOutstanding"
                 inputMode="decimal"
+                disabled={initial?.openingBalanceLocked}
                 value={openingOutstanding}
                 onChange={(e) => setOpeningOutstanding(e.target.value)}
               />
             </Field>
           </div>
           <div className="mt-2">
-            <Field label="Opening date" htmlFor="openingDate" error={errors.openingDate}>
-              <Input id="openingDate" type="date" value={openingDate} onChange={(e) => setOpeningDate(e.target.value)} />
+            <Field
+              label="Opening date"
+              htmlFor="openingDate"
+              error={errors.openingDate}
+              hint={initial?.openingBalanceLocked ? 'To change the opening balance or date, use the Balance button on the card' : undefined}
+            >
+              <Input id="openingDate" type="date" disabled={initial?.openingBalanceLocked} value={openingDate} onChange={(e) => setOpeningDate(e.target.value)} />
             </Field>
           </div>
         </div>

@@ -118,32 +118,36 @@ export interface SplitAllocation {
   amountPaise: number;
 }
 
+export interface SplitCandidate {
+  cardId: string;
+  availableCreditPaise: number;
+  /** Cards with the same id draw on one shared credit limit, so its room is only counted once. */
+  sharedLimitId?: string | null;
+}
+
 /**
  * Greedily fills a purchase across cards with the most available credit
  * first. Returns null if even the combined available credit across all
  * cards can't cover the purchase.
  */
-export function suggestSplit(
-  cards: readonly { cardId: string; availableCreditPaise: number }[],
-  amountPaise: number,
-): SplitAllocation[] | null {
-  const totalAvailable = cards.reduce((sum, c) => sum + Math.max(0, c.availableCreditPaise), 0);
-  if (totalAvailable < amountPaise) return null;
-
+export function suggestSplit(cards: readonly SplitCandidate[], amountPaise: number): SplitAllocation[] | null {
   const sorted = [...cards].sort((a, b) => b.availableCreditPaise - a.availableCreditPaise);
+  const takenBySharedLimit = new Map<string, number>();
   const allocations: SplitAllocation[] = [];
   let remaining = amountPaise;
 
   for (const c of sorted) {
     if (remaining <= 0) break;
-    const take = Math.min(Math.max(0, c.availableCreditPaise), remaining);
+    const alreadyTaken = c.sharedLimitId ? (takenBySharedLimit.get(c.sharedLimitId) ?? 0) : 0;
+    const take = Math.min(Math.max(0, c.availableCreditPaise - alreadyTaken), remaining);
     if (take > 0) {
       allocations.push({ cardId: c.cardId, amountPaise: take });
       remaining -= take;
+      if (c.sharedLimitId) takenBySharedLimit.set(c.sharedLimitId, alreadyTaken + take);
     }
   }
 
-  return allocations;
+  return remaining > 0 ? null : allocations;
 }
 
 // re-exported for convenience so callers don't need a second import line

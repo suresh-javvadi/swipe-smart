@@ -1,4 +1,4 @@
-import { IsInt, Matches, Min } from 'class-validator';
+import { IsBoolean, IsInt, IsOptional, Matches, Min } from 'class-validator';
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -12,4 +12,9 @@ export class UpdateCardPaymentDto {
 
   @Matches(ISO_DATE, { message: 'date must be in YYYY-MM-DD format' })
   date!: string;
+
+  /** Needed only when the change leaves the card's limit overspent. */
+  @IsOptional()
+  @IsBoolean()
+  confirmOverLimit?: boolean;
 }

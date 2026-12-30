@@ -1,5 +1,5 @@
 import { api } from '../../app/api';
-import type { Card, CardProduct, CreateCardInput, UpdateCardInput } from './types';
+import type { AdjustOpeningBalanceInput, Card, CardProduct, CreateCardInput, OpeningBalanceAdjustment, UnlinkSharedLimitInput, UpdateCardInput } from './types';
 import type { CardUsage } from './usageTypes';
 
 // RTK Query concept: injectEndpoints adds these to the base `api` slice.
@@ -21,6 +21,29 @@ export const cardsApi = api.injectEndpoints({
       // Changing a card's linked product changes its reward caps/offers,
       // so this must invalidate 'CardUsage' too, not just 'Card'.
       invalidatesTags: ['Card', 'CardUsage'],
+    }),
+    linkSharedLimit: builder.mutation<Card, { id: string; withCardId: string }>({
+      query: ({ id, withCardId }) => ({ url: `/cards/${id}/shared-limit/link`, method: 'POST', body: { withCardId } }),
+      invalidatesTags: ['Card'],
+    }),
+    changeSharedLimit: builder.mutation<Card, { id: string; limitPaise: number }>({
+      query: ({ id, limitPaise }) => ({ url: `/cards/${id}/shared-limit`, method: 'PATCH', body: { limitPaise } }),
+      invalidatesTags: ['Card'],
+    }),
+    unlinkSharedLimit: builder.mutation<Card, { id: string; body: UnlinkSharedLimitInput }>({
+      query: ({ id, body }) => ({ url: `/cards/${id}/shared-limit/unlink`, method: 'POST', body }),
+      invalidatesTags: ['Card'],
+    }),
+    adjustOpeningBalance: builder.mutation<Card, { id: string; body: AdjustOpeningBalanceInput }>({
+      query: ({ id, body }) => ({ url: `/cards/${id}/opening-balance-adjustments`, method: 'POST', body }),
+      invalidatesTags: ['Card', 'OpeningBalanceAdjustment'],
+    }),
+    listOpeningBalanceAdjustments: builder.query<OpeningBalanceAdjustment[], string>({
+      query: (id) => `/cards/${id}/opening-balance-adjustments`,
+      providesTags: ['OpeningBalanceAdjustment'],
+    }),
+    resolveBank: builder.query<{ bankKey: string }, string>({
+      query: (name) => `/banks/resolve?name=${encodeURIComponent(name)}`,
     }),
     archiveCard: builder.mutation<Card, string>({
       query: (id) => ({ url: `/cards/${id}/archive`, method: 'POST' }),
@@ -49,6 +72,12 @@ export const {
   useListCardsQuery,
   useCreateCardMutation,
   useUpdateCardMutation,
+  useLinkSharedLimitMutation,
+  useChangeSharedLimitMutation,
+  useUnlinkSharedLimitMutation,
+  useAdjustOpeningBalanceMutation,
+  useListOpeningBalanceAdjustmentsQuery,
+  useResolveBankQuery,
   useArchiveCardMutation,
   useDeleteCardMutation,
   useGetCardUsageQuery,

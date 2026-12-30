@@ -10,6 +10,9 @@ describe('CardsController', () => {
     update: jest.fn(),
     archive: jest.fn(),
     remove: jest.fn(),
+    linkSharedLimit: jest.fn(),
+    changeSharedLimit: jest.fn(),
+    unlinkSharedLimit: jest.fn(),
   };
 
   beforeEach(async () => {
@@ -50,6 +53,15 @@ describe('CardsController', () => {
     service.archive.mockResolvedValue({ id: 'card-1', archivedAt: '2026-06-01' });
     await controller.archive('card-1');
     expect(service.archive).toHaveBeenCalledWith('card-1');
+  });
+
+  it('delegates each shared-limit operation with the id and body', async () => {
+    await controller.linkSharedLimit('card-1', { withCardId: 'card-2' });
+    await controller.changeSharedLimit('card-1', { limitPaise: 5 });
+    await controller.unlinkSharedLimit('card-1', { creditLimitPaise: 6, confirmCreditLimitPaise: 6 });
+    expect(service.linkSharedLimit).toHaveBeenCalledWith('card-1', { withCardId: 'card-2' });
+    expect(service.changeSharedLimit).toHaveBeenCalledWith('card-1', { limitPaise: 5 });
+    expect(service.unlinkSharedLimit).toHaveBeenCalledWith('card-1', { creditLimitPaise: 6, confirmCreditLimitPaise: 6 });
   });
 
   it('delegates remove by id', async () => {

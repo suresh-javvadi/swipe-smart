@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Get, Post } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Post, Query } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateCategoryDto } from './dto/create-category.dto';
 import { CreateMerchantDto } from './dto/create-merchant.dto';
@@ -57,6 +57,14 @@ export class CatalogueController {
       data: { name, defaultCategoryId: dto.defaultCategoryId },
       select: { id: true, name: true, defaultCategoryId: true },
     });
+  }
+
+  /** The canonical key of a typed bank name ("State Bank of India" -> "sbi"); cards with equal keys can share a limit. */
+  @Get('banks/resolve')
+  async resolveBank(@Query('name') name?: string) {
+    if (typeof name !== 'string' || !name.trim()) throw new BadRequestException('name is required');
+    const [row] = await this.prisma.$queryRaw<{ bankKey: string }[]>`SELECT resolve_bank_key(${name}) AS "bankKey"`;
+    return row;
   }
 
   /** Lets the Cards form offer a "which bank product is this?" picker. */

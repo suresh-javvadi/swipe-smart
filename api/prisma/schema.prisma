@@ -47,34 +47,89 @@ enum TransactionSource {
 // ---------- User's own data ----------
 
 model User {
-  id                     String   @id @default(uuid())
-  email                  String   @unique
+  id                     String        @id @default(uuid())
+  email                  String        @unique
   passwordHash           String?
-  utilisationWarnPercent Int      @default(30)
-  createdAt              DateTime @default(now())
+  utilisationWarnPercent Int           @default(30)
+  createdAt              DateTime      @default(now())
   cards                  Card[]
+  sharedLimits           SharedLimit[]
+}
+
+// One credit limit used together by several cards of one user and one bank.
+// The composite foreign key on Card enforces both, and blocks deleting a
+// SharedLimit that still has cards. limitPaise > 0 is a CHECK constraint.
+model SharedLimit {
+  id         String   @id @default(uuid())
+  userId     String
+  bankKey    String
+  limitPaise Int
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  cards      Card[]
+
+  @@unique([id, userId, bankKey])
+  @@index([userId])
+}
+
+// Canonical banks and the names people type for them. resolve_bank_key()
+// uses these to fill Card.bankKey. Adding an alias needs a migration that
+// also re-keys the existing cards and shared limits it affects.
+model Bank {
+  id      String      @id
+  name    String
+  aliases BankAlias[]
+}
+
+model BankAlias {
+  alias  String @id // in normalize_bank_name() form (CHECK constraint)
+  bankId String
+  bank   Bank   @relation(fields: [bankId], references: [id], onDelete: Restrict)
+
+  @@index([bankId])
+}
+
+// Audit record of every correction to a card's opening balance or date.
+model OpeningBalanceAdjustment {
+  id                       String   @id @default(uuid())
+  cardId                   String
+  previousOutstandingPaise Int
+  newOutstandingPaise      Int
+  previousOpeningDate      DateTime @db.Date
+  newOpeningDate           DateTime @db.Date
+  reason                   String
+  createdAt                DateTime @default(now())
+  card                     Card     @relation(fields: [cardId], references: [id], onDelete: Restrict)
+
+  @@index([cardId, createdAt])
 }
 
 model Card {
-  id                      String        @id @default(uuid())
+  id                      String                     @id @default(uuid())
   userId                  String
   productId               String?
   name                    String
   bank                    String
+  bankKey                 String                     @default("") // canonical bank id, always set by a database trigger
   billingDay              Int
   dueDay                  Int
-  creditLimitPaise        Int
-  openingOutstandingPaise Int           @default(0)
-  openingDate             DateTime      @db.Date
+  creditLimitPaise        Int? // null exactly when sharedLimitId is set (CHECK constraint)
+  openingOutstandingPaise Int                        @default(0)
+  openingDate             DateTime                   @db.Date
+  sharedLimitId           String?
   archivedAt              DateTime?
-  createdAt               DateTime      @default(now())
-  updatedAt               DateTime      @updatedAt
-  user                    User          @relation(fields: [userId], references: [id], onDelete: Cascade)
-  product                 CardProduct?  @relation(fields: [productId], references: [id], onDelete: Restrict)
+  createdAt               DateTime                   @default(now())
+  updatedAt               DateTime                   @updatedAt
+  user                    User                       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  product                 CardProduct?               @relation(fields: [productId], references: [id], onDelete: Restrict)
+  sharedLimit             SharedLimit?               @relation(fields: [sharedLimitId, userId, bankKey], references: [id, userId, bankKey], onDelete: NoAction, onUpdate: NoAction)
   transactions            Transaction[]
   payments                CardPayment[]
+  openingAdjustments      OpeningBalanceAdjustment[]
 
   @@index([userId])
+  @@index([sharedLimitId])
 }
 
 model Purchase {
@@ -142,12 +197,12 @@ model CardPayment {
 // vice versa for CASHBACK -- enforced by a CHECK constraint added by hand to
 // the migration SQL (schema.prisma has no @@check attribute in Prisma 7).
 model RewardAccrual {
-  id            String      @id @default(uuid())
-  transactionId String      @unique
-  ruleId        String?
-  rewardType    RewardType
-  pointsEarned  Int?
-  cashbackPaise Int?
+  id                    String      @id @default(uuid())
+  transactionId         String      @unique
+  ruleId                String?
+  rewardType            RewardType
+  pointsEarned          Int?
+  cashbackPaise         Int?
   // Set only by the Refunds module, recomputed from scratch on every new
   // Refund against this leg (never incremented), as
   // floor(original * cumulativeRefundedPaise / transaction.amountPaise) --
@@ -157,11 +212,11 @@ model RewardAccrual {
   // refund-lifecycle design note. Always 0 when the opposing reward type's
   // field above is the one that was earned (mirrors the pointsEarned/
   // cashbackPaise xor).
-  reversedPointsEarned  Int      @default(0)
-  reversedCashbackPaise Int      @default(0)
-  computedAt    DateTime    @default(now())
-  transaction   Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
-  rule          RewardRule? @relation(fields: [ruleId], references: [id], onDelete: Restrict)
+  reversedPointsEarned  Int         @default(0)
+  reversedCashbackPaise Int         @default(0)
+  computedAt            DateTime    @default(now())
+  transaction           Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  rule                  RewardRule? @relation(fields: [ruleId], references: [id], onDelete: Restrict)
 
   @@index([ruleId])
 }

@@ -104,13 +104,65 @@ describe('PurchasesService -- concurrency (real PostgreSQL, throwaway database)'
     expect(transactionRows[0].amountPaise).toBe(70_000);
 
     const totalCharged = transactionRows.reduce((sum, t) => sum + t.amountPaise, 0);
-    expect(totalCharged).toBeLessThanOrEqual(card.creditLimitPaise); // the invariant that matters: never over the limit
+    expect(totalCharged).toBeLessThanOrEqual(100_000); // the invariant that matters: never over the limit
 
     await admin.transaction.deleteMany({ where: { cardId: card.id } });
     await admin.purchase.deleteMany({ where: { id: { in: purchaseRows.map((p) => p.id) } } });
     await admin.card.delete({ where: { id: card.id } });
     await admin.category.delete({ where: { id: categoryId } });
     await admin.user.delete({ where: { id: userId } });
+  });
+
+  it('concurrent purchases on two different cards never together overspend the limit they share', async () => {
+    const userId = (await admin.user.create({ data: { email: `concurrency-${randomUUID()}@test.local` } })).id;
+    const categoryId = (await admin.category.create({ data: { name: `Concurrency Category ${randomUUID()}` } })).id;
+    const sharedLimit = await admin.sharedLimit.create({ data: { userId, bankKey: 'unlisted:test', limitPaise: 100_000 } });
+    const makeCard = (name: string) =>
+      admin.card.create({
+        data: {
+          userId,
+          name,
+          bank: 'Test Bank',
+          billingDay: 5,
+          dueDay: 20,
+          openingDate: new Date('2026-01-01T00:00:00.000Z'),
+          sharedLimitId: sharedLimit.id,
+        },
+      });
+    const cardIds = [(await makeCard('Shared A')).id, (await makeCard('Shared B')).id];
+    const dto = (legs: { cardId: string; amountPaise: number }[]) => ({
+      categoryId,
+      channel: 'ONLINE' as const,
+      date: '2026-06-15',
+      totalAmountPaise: legs.reduce((sum, l) => sum + l.amountPaise, 0),
+      legs,
+    });
+    const serviceA = buildPurchasesService(clientA, userId);
+    const serviceB = buildPurchasesService(clientB, userId);
+
+    try {
+      // One split purchase whose legs only fit individually.
+      await expect(serviceA.create(dto(cardIds.map((cardId) => ({ cardId, amountPaise: 70_000 }))))).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+
+      const outcomes = await Promise.allSettled([
+        serviceA.create(dto([{ cardId: cardIds[0], amountPaise: 70_000 }])),
+        serviceB.create(dto([{ cardId: cardIds[1], amountPaise: 70_000 }])),
+      ]);
+      expect(outcomes.map((o) => o.status).sort()).toEqual(['fulfilled', 'rejected']);
+      const loser = outcomes.find((o) => o.status === 'rejected') as PromiseRejectedResult;
+      expect(loser.reason).toBeInstanceOf(BadRequestException);
+
+      const rows = await admin.transaction.findMany({ where: { cardId: { in: cardIds } } });
+      expect(rows.map((r) => r.amountPaise)).toEqual([70_000]);
+    } finally {
+      await admin.purchase.deleteMany({ where: { categoryId } });
+      await admin.card.deleteMany({ where: { userId } });
+      await admin.sharedLimit.deleteMany({ where: { userId } });
+      await admin.category.delete({ where: { id: categoryId } });
+      await admin.user.delete({ where: { id: userId } });
+    }
   });
 
   it('two concurrent purchases racing to redeem the same once-a-month offer never both succeed, and the loser leaves no partial row', async () => {

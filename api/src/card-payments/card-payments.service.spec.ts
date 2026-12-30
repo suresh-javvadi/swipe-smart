@@ -1,6 +1,7 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { PrismaService } from '../prisma/prisma.service';
+import { TransactionsService } from '../transactions/transactions.service';
 import { CurrentUserService } from '../users/current-user.service';
 import { CardPaymentsService } from './card-payments.service';
 
@@ -10,6 +11,7 @@ const CARD_ID = 'card-1';
 describe('CardPaymentsService', () => {
   let service: CardPaymentsService;
   let prisma: any;
+  let transactions: { lockCards: jest.Mock; guardLimit: jest.Mock };
 
   beforeEach(async () => {
     prisma = {
@@ -26,10 +28,13 @@ describe('CardPaymentsService', () => {
       $transaction: jest.fn((cb: (tx: unknown) => unknown) => cb(prisma)),
     };
 
+    transactions = { lockCards: jest.fn(), guardLimit: jest.fn((_tx, _cardId, _confirmed, write) => write()) };
+
     const moduleRef = await Test.createTestingModule({
       providers: [
         CardPaymentsService,
         { provide: PrismaService, useValue: prisma },
+        { provide: TransactionsService, useValue: transactions },
         { provide: CurrentUserService, useValue: { getCurrentUserId: jest.fn().mockResolvedValue(USER_ID) } },
       ],
     }).compile();
@@ -99,7 +104,7 @@ describe('CardPaymentsService', () => {
       expect(result.amountPaise).toBe(2000);
     });
 
-    it('locks the payment row before checking ownership and updating', async () => {
+    it('locks the card and its shared limit, then the payment, and checks the limit', async () => {
       prisma.cardPayment.findFirst.mockResolvedValue({ id: 'payment-1', cardId: CARD_ID });
       prisma.cardPayment.update.mockResolvedValue({ id: 'payment-1', cardId: CARD_ID, amountPaise: 2000, date: new Date('2026-06-20T00:00:00.000Z') });
 
@@ -108,6 +113,9 @@ describe('CardPaymentsService', () => {
       expect(prisma.$queryRaw).toHaveBeenCalled();
       const [strings] = prisma.$queryRaw.mock.calls[0];
       expect(strings.join('?')).toContain('FOR UPDATE');
+      expect(transactions.lockCards).toHaveBeenCalledWith(prisma, [CARD_ID]);
+      expect(transactions.lockCards.mock.invocationCallOrder[0]).toBeLessThan(prisma.$queryRaw.mock.invocationCallOrder[0]);
+      expect(transactions.guardLimit).toHaveBeenCalledWith(prisma, CARD_ID, undefined, expect.any(Function));
     });
   });
 
@@ -121,6 +129,8 @@ describe('CardPaymentsService', () => {
     it('deletes an owned payment', async () => {
       prisma.cardPayment.findFirst.mockResolvedValue({ id: 'payment-1', cardId: CARD_ID });
       await service.remove('payment-1');
+      expect(transactions.lockCards).toHaveBeenCalledWith(prisma, [CARD_ID]);
+      expect(transactions.guardLimit).toHaveBeenCalledWith(prisma, CARD_ID, false, expect.any(Function));
       expect(prisma.cardPayment.delete).toHaveBeenCalledWith({ where: { id: 'payment-1' } });
     });
   });

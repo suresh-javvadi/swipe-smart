@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { PencilIcon, TrashIcon } from '../../components/icons';
-import { Button, Card, EmptyState, ErrorState, InlineError, ListSkeleton, PageHeader } from '../../components/ui';
+import { Button, Card, EmptyState, ErrorState, InlineError, ListSkeleton, Modal, PageHeader } from '../../components/ui';
+import { errorCode } from '../../app/errors';
 import { useListCardsQuery } from '../cards/cardsApi';
 import { formatPaiseAsRupees } from '../cards/money';
 import { CardPaymentForm } from './CardPaymentForm';
@@ -29,6 +30,8 @@ export function CardPaymentsPage() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  /** A change refused because it overspends the limit, waiting for the user to confirm it. */
+  const [overLimit, setOverLimit] = useState<{ message: string; action: string; confirm: () => Promise<void> } | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const cardNameById = useMemo(() => new Map((cards ?? []).map((c) => [c.id, `${c.name} (${c.bank})`])), [cards]);
@@ -42,22 +45,30 @@ export function CardPaymentsPage() {
     }
   }
 
-  async function handleUpdate(id: string, input: { amountPaise: number; date: string }) {
+  async function handleUpdate(id: string, input: { amountPaise: number; date: string }, confirmOverLimit?: boolean) {
     setFormError(null);
     try {
-      await updatePayment({ id, body: input }).unwrap();
+      await updatePayment({ id, body: { ...input, confirmOverLimit } }).unwrap();
       setEditingId(null);
     } catch (err) {
+      if (errorCode(err) === 'OVER_LIMIT') {
+        setOverLimit({ message: errorMessage(err), action: 'Save anyway', confirm: () => handleUpdate(id, input, true) });
+        return;
+      }
       setFormError(errorMessage(err));
     }
   }
 
-  async function handleDelete(id: string) {
+  async function handleDelete(id: string, confirmOverLimit?: boolean) {
     setDeleteError(null);
     setDeletingId(id);
     try {
-      await deletePayment(id).unwrap();
+      await deletePayment({ id, confirmOverLimit }).unwrap();
     } catch (err) {
+      if (errorCode(err) === 'OVER_LIMIT') {
+        setOverLimit({ message: errorMessage(err), action: 'Delete anyway', confirm: () => handleDelete(id, true) });
+        return;
+      }
       setDeleteError(errorMessage(err));
     } finally {
       setDeletingId(null);
@@ -73,6 +84,7 @@ export function CardPaymentsPage() {
       <Card className="p-4 sm:p-6">
         {editingId && editingPayment ? (
           <CardPaymentForm
+            key={editingId} // a fresh form per payment, never another one's values
             cards={cards ?? []}
             initial={editingPayment}
             onSubmit={(input) => handleUpdate(editingId, input as { amountPaise: number; date: string })}
@@ -92,6 +104,26 @@ export function CardPaymentsPage() {
           />
         )}
       </Card>
+
+      <Modal open={overLimit !== null} onClose={() => setOverLimit(null)} title="Credit limit overspent">
+        {overLimit && (
+          <div className="flex flex-col gap-3">
+            <p className="text-sm text-slate-700">{overLimit.message} Continue only if the payment record itself is wrong.</p>
+            <div className="flex gap-2">
+              <Button
+                variant="danger"
+                onClick={() => {
+                  setOverLimit(null);
+                  void overLimit.confirm();
+                }}
+              >
+                {overLimit.action}
+              </Button>
+              <Button onClick={() => setOverLimit(null)}>Cancel</Button>
+            </div>
+          </div>
+        )}
+      </Modal>
 
       {deleteError && <InlineError message={deleteError} />}
 

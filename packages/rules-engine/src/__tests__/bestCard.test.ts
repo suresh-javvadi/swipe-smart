@@ -197,6 +197,19 @@ describe('suggestSplit', () => {
     expect(result).toEqual([{ cardId: 'big', amountPaise: 40000 }]);
   });
 
+  it('counts a shared credit limit only once', () => {
+    const cards = [
+      { cardId: 'a', availableCreditPaise: 50000, sharedLimitId: 's1' },
+      { cardId: 'b', availableCreditPaise: 50000, sharedLimitId: 's1' },
+      { cardId: 'c', availableCreditPaise: 20000, sharedLimitId: null },
+    ];
+    expect(suggestSplit(cards, 80000)).toBeNull();
+    expect(suggestSplit(cards, 70000)).toEqual([
+      { cardId: 'a', amountPaise: 50000 },
+      { cardId: 'c', amountPaise: 20000 },
+    ]);
+  });
+
   it('ignores cards with zero or negative available credit', () => {
     const result = suggestSplit(
       [

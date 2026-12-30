@@ -597,7 +597,10 @@ describe('PurchasesService', () => {
 
       expect(prisma.purchase.create).not.toHaveBeenCalled();
       expect(prisma.transaction.create).not.toHaveBeenCalled();
-      expect(prisma.$transaction).not.toHaveBeenCalled();
+      // One read snapshot, and none of the locks a write takes.
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({ isolationLevel: 'RepeatableRead' }));
+      expect(transactions.lockCards).not.toHaveBeenCalled();
     });
 
     it('ranks a card earning more estimated value above one earning less', async () => {

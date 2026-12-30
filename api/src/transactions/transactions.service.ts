@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { ConflictException, Injectable } from '@nestjs/common';
 import {
   calculateAvailableCredit,
   calculateOutstanding,
@@ -21,11 +21,22 @@ import type { Card } from '../generated/prisma/client';
 import { Prisma } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 
+export interface SharedLimitInfo {
+  /** Empty when every other card has left. The other cards drawing on the same limit (archived ones included: their debt still uses it). */
+  otherCards: { id: string; name: string; bank: string }[];
+  /** Outstanding across every card on the limit, this one included. */
+  totalOutstandingPaise: number;
+}
+
 export interface CardFinancials {
+  /** The limit that applies: the shared one when the card is linked to it, otherwise the card's own. */
+  creditLimitPaise: number;
+  /** This card's own outstanding; available credit and utilisation use the shared total when there is one. */
   outstandingPaise: number;
   availableCreditPaise: number;
   utilisationPercent: number;
   isOverWarning: boolean;
+  sharedLimit: SharedLimitInfo | null;
 }
 
 /**
@@ -59,11 +70,16 @@ export class TransactionsService {
    * reading a stale "available credit" figure. Cards are locked in a
    * fixed (sorted-id) order, in one statement, so two purchases that
    * share more than one card can never deadlock against each other.
+   *
+   * Any SharedLimit these cards use is locked next, so purchases on two
+   * *different* cards of one shared limit serialize too. It must be a
+   * second statement: it reads membership that the card locks made stable.
    */
   async lockCards(tx: Prisma.TransactionClient, cardIds: readonly string[]): Promise<void> {
     const sorted = [...new Set(cardIds)].sort();
     if (sorted.length === 0) return;
     await tx.$queryRaw`SELECT id FROM "Card" WHERE id = ANY(${sorted}::text[]) ORDER BY id FOR UPDATE`;
+    await tx.$queryRaw`SELECT id FROM "SharedLimit" WHERE id IN (SELECT "sharedLimitId" FROM "Card" WHERE id = ANY(${sorted}::text[])) ORDER BY id FOR UPDATE`;
   }
 
   /**
@@ -129,10 +145,10 @@ export class TransactionsService {
     };
   }
 
-  toCardInput(card: Card): CardInput {
+  private toCardInput(card: Card, limitPaise: number): CardInput {
     return {
       id: card.id,
-      creditLimitPaise: card.creditLimitPaise,
+      creditLimitPaise: limitPaise,
       openingOutstandingPaise: card.openingOutstandingPaise,
       openingDate: toIsoDate(card.openingDate),
     };
@@ -145,23 +161,91 @@ export class TransactionsService {
    * to write -- see the class doc.
    */
   async computeAvailableCredit(card: Card, opts?: { excludePurchaseId?: string }, client: DbClient = this.prisma): Promise<number> {
-    const cardInput = this.toCardInput(card);
+    const usage = await this.getLimitUsage(card, opts, client);
+    return calculateAvailableCredit(usage.limitCard, usage.limitOutstandingPaise);
+  }
+
+  /** Purchases, payments or balance corrections: anything the opening balance is already combined with. */
+  async hasFinancialActivity(cardId: string, client: DbClient): Promise<boolean> {
+    const transactions = await client.transaction.count({ where: { cardId } });
+    const payments = await client.cardPayment.count({ where: { cardId } });
+    const adjustments = await client.openingBalanceAdjustment.count({ where: { cardId } });
+    return transactions + payments + adjustments > 0;
+  }
+
+  /**
+   * Runs a correction that may raise what `cardId` owes. If it leaves the
+   * card's limit (shared or own) overspent by more than before, it is
+   * refused -- rolling back the caller's transaction -- unless the user
+   * confirmed it: the record may be wrong and the correction right, but
+   * that must never happen unnoticed. lockCards must have been called.
+   */
+  async guardLimit<T>(tx: Prisma.TransactionClient, cardId: string, confirmed: boolean | undefined, write: () => Promise<T>): Promise<T> {
+    const available = async () => this.computeAvailableCredit(await tx.card.findUniqueOrThrow({ where: { id: cardId } }), undefined, tx);
+    const before = await available();
+    const result = await write();
+    const after = await available();
+    if (after < 0 && after < before && !confirmed) {
+      throw new ConflictException({
+        statusCode: 409,
+        code: 'OVER_LIMIT',
+        message: `This would leave the credit limit overspent by ₹${(-after / 100).toFixed(2)}, because that credit has already been used.`,
+        availableCreditPaise: after,
+      });
+    }
+    return result;
+  }
+
+  /** What this one card owes, whichever limit it uses. */
+  async computeOutstanding(card: Card, opts: { excludePurchaseId?: string } | undefined, client: DbClient): Promise<number> {
     const activity = await this.getCardActivity(card.id, opts, client);
-    const outstandingPaise = calculateOutstanding(cardInput, activity.transactions, activity.payments, activity.refunds);
-    return calculateAvailableCredit(cardInput, outstandingPaise);
+    return calculateOutstanding(this.toCardInput(card, 0), activity.transactions, activity.payments, activity.refunds);
+  }
+
+  /** The limit that applies to this card and everything charged against it, across all cards sharing it. */
+  private async getLimitUsage(card: Card, opts: { excludePurchaseId?: string } | undefined, client: DbClient) {
+    const outstandingPaise = await this.computeOutstanding(card, opts, client);
+    if (!card.sharedLimitId) {
+      if (card.creditLimitPaise === null) throw new Error(`Card ${card.id} has neither its own nor a shared limit`);
+      return {
+        limitCard: this.toCardInput(card, card.creditLimitPaise),
+        outstandingPaise,
+        limitOutstandingPaise: outstandingPaise,
+        otherCards: null,
+      };
+    }
+
+    const shared = await client.sharedLimit.findUniqueOrThrow({
+      where: { id: card.sharedLimitId },
+      include: { cards: { where: { id: { not: card.id } }, orderBy: { createdAt: 'asc' } } },
+    });
+    let limitOutstandingPaise = outstandingPaise;
+    for (const other of shared.cards) {
+      limitOutstandingPaise += await this.computeOutstanding(other, opts, client);
+    }
+    return {
+      limitCard: this.toCardInput(card, shared.limitPaise),
+      outstandingPaise,
+      limitOutstandingPaise,
+      otherCards: shared.cards,
+    };
   }
 
   async computeCardFinancials(card: Card, utilisationWarnPercent: number, client: DbClient = this.prisma): Promise<CardFinancials> {
-    const cardInput = this.toCardInput(card);
-    const activity = await this.getCardActivity(card.id, undefined, client);
-    const outstandingPaise = calculateOutstanding(cardInput, activity.transactions, activity.payments, activity.refunds);
-    const availableCreditPaise = calculateAvailableCredit(cardInput, outstandingPaise);
-    const utilisation = calculateUtilisation(cardInput, outstandingPaise);
+    const { limitCard, outstandingPaise, limitOutstandingPaise, otherCards } = await this.getLimitUsage(card, undefined, client);
+    const utilisation = calculateUtilisation(limitCard, limitOutstandingPaise);
     return {
+      creditLimitPaise: limitCard.creditLimitPaise,
       outstandingPaise,
-      availableCreditPaise,
+      availableCreditPaise: calculateAvailableCredit(limitCard, limitOutstandingPaise),
       utilisationPercent: Math.round(utilisation * 1000) / 10,
       isOverWarning: isOverWarningThreshold(utilisation, utilisationWarnPercent),
+      sharedLimit: otherCards
+        ? {
+            otherCards: otherCards.map((c) => ({ id: c.id, name: c.name, bank: c.bank })),
+            totalOutstandingPaise: limitOutstandingPaise,
+          }
+        : null,
     };
   }
 
@@ -181,10 +265,8 @@ export class TransactionsService {
     opts?: { excludePurchaseId?: string },
     client: DbClient = this.prisma,
   ): Promise<CardEvaluationInput> {
-    const cardInput = this.toCardInput(card);
-    const activity = await this.getCardActivity(card.id, opts, client);
-    const outstandingPaise = calculateOutstanding(cardInput, activity.transactions, activity.payments, activity.refunds);
-    const availableCreditPaise = calculateAvailableCredit(cardInput, outstandingPaise);
+    const { limitCard: cardInput, limitOutstandingPaise } = await this.getLimitUsage(card, opts, client);
+    const availableCreditPaise = calculateAvailableCredit(cardInput, limitOutstandingPaise);
 
     if (!card.productId) {
       return { card: cardInput, availableCreditPaise, rules: [], capGroups: [], accruals: [], offers: [], redemptions: [] };

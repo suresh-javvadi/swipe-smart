@@ -1,4 +1,5 @@
-import { IsInt, IsOptional, IsString, Matches, Max, Min, MinLength } from 'class-validator';
+import { IsInt, IsOptional, IsString, Matches, Max, Min, MinLength, ValidateIf } from 'class-validator';
+import { MAX_PAISE } from './create-card.dto';
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -11,9 +12,8 @@ export class UpdateCardDto {
   @MinLength(1)
   name?: string;
 
-  @IsOptional()
-  @IsString()
-  @MinLength(1)
+  @ValidateIf((_, value) => value !== undefined)
+  @Matches(/\S/, { message: 'bank must not be blank' })
   bank?: string;
 
   // Undefined (omitted) means "leave unchanged"; null means "unlink the
@@ -26,17 +26,22 @@ export class UpdateCardDto {
   @IsString()
   productId?: string | null;
 
-  @IsOptional()
+  /** The card's own limit. Rejected for a card on a shared limit -- see shared-limit.dto.ts. */
+  @ValidateIf((_, value) => value !== undefined)
   @IsInt()
   @Min(1)
+  @Max(MAX_PAISE)
   creditLimitPaise?: number;
 
-  @IsOptional()
+  // The opening balance and date can be edited here only until the card has
+  // activity, shares a limit or is archived -- see AdjustOpeningBalanceDto.
+  @ValidateIf((_, value) => value !== undefined)
   @IsInt()
   @Min(0)
+  @Max(MAX_PAISE)
   openingOutstandingPaise?: number;
 
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @Matches(ISO_DATE, { message: 'openingDate must be in YYYY-MM-DD format' })
   openingDate?: string;
 

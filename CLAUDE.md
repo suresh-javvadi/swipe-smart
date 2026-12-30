@@ -635,6 +635,44 @@ At the end of each session, update "Progress" and record any new decision in thi
     where something still looked wrong; a few rounds of mobile sizing (the hero amount
     field vs. the Online/Offline toggle sharing one row on a 320px screen) were tuned
     this way. No automated visual/E2E test suite exists for the frontend.
+- Done (30 Dec 2026): **shared credit limit** (2+ cards drawing on one limit) -- added to
+  Phase 1 at the user's explicit request, although the list was marked final --
+  - `SharedLimit` (one user, one bank, `limitPaise`) has many cards via `Card.sharedLimitId`
+    (migrations `20261230120000_add_shared_limit`, `20261230150000_shared_limit_integrity`).
+  - Exactly one limit applies to a card: `Card.creditLimitPaise` is **null** while it is on
+    a shared limit (CHECK constraint). Read limits through `TransactionsService`, never the
+    column. The database also enforces same user and same bank (composite foreign key),
+    limits above 0, and no deleting a SharedLimit that still has cards.
+  - `Card.bankKey` is the canonical bank id, filled by a database trigger from `bank` via
+    `resolve_bank_key()`: `normalize_bank_name()`, then the `BankAlias` table ("State Bank
+    of India" = "SBI" = `sbi`). A bank not in the table gets `unlisted:<name>` and only
+    matches itself. Adding an alias needs a migration that also re-keys existing `Card` and
+    `SharedLimit` rows (see 20261230180000).
+  - Available credit and utilisation = shared limit vs. the combined outstanding of every
+    linked card, archived ones included. A card's own `outstandingPaise` stays its own.
+    Split legs are checked as a sum and `suggestSplit` counts a shared limit once.
+  - Link, unlink and change limit are their own endpoints (`/cards/:id/shared-limit...`).
+    Unlinking needs an entered limit, repeated as confirmation; if own + remaining limits
+    exceed the old shared limit, the exact increase must be confirmed too. PATCH
+    `/cards/:id` refuses a limit for a linked card. An archived card that owes money cannot
+    leave its group. Cards with an opening outstanding cannot be deleted.
+  - Lock order is now Purchase, Cards, **SharedLimit**, Offer (`lockCards` takes the
+    SharedLimit rows itself).
+  - Card payment edits/deletes take the same Card + SharedLimit locks as purchases. They and
+    balance corrections go through `TransactionsService.guardLimit`: leaving the limit more
+    overspent than before is a 409 `OVER_LIMIT` unless `confirmOverLimit` is sent.
+  - `openingOutstandingPaise`/`openingDate` are editable by PATCH only while a card has no
+    activity, no shared limit and is not archived. After that, only
+    `POST /cards/:id/opening-balance-adjustments` (reason required, kept in
+    `OpeningBalanceAdjustment`) changes them, and the date cannot cross recorded activity.
+  - Card lists and recommendations read one RepeatableRead snapshot (`readSnapshot`).
+  - Prisma does not run a migration file in one transaction: each statement commits by
+    itself, so a failure half way leaves the earlier ones applied. Put BEGIN/COMMIT in
+    multi-statement migrations (20261230180000 does). If 20261230150000 ever fails on
+    another database, undo its trigger, functions, index and `bankKey` columns by hand and
+    restore `Card_sharedLimitId_fkey` before `migrate resolve --rolled-back` and retrying.
+  - Tests: rules-engine 128, api 135, real-PostgreSQL 62
+    (`shared-limit.concurrency.spec.ts` holds the shared-limit ones).
 - Next: Phase 1 feature modules remaining -- reward cap and offer-use tracking UI, bill
   due date, excluded-category handling verification, login; frontend for Refunds and
   Card Payments if a future task asks for it
@@ -683,6 +721,7 @@ I know React and Express but I am new to NestJS. Explain NestJS concepts briefly
 This list is final. New ideas go into Phase 2 or later.
 - Add, edit and remove cards
 - Credit limit, available limit and usage warning
+- Shared credit limit across 2 or more cards (added 30 Dec 2026)
 - Best card with reason, and split-payment suggestion
 - Transaction add, edit and delete
 - Reward cap and offer-use tracking
@@ -699,8 +738,11 @@ Phase 3: cap and offer alerts, Gmail import, AI offer extraction, offer admin, m
 
 Left out for now: EMI tracking, lounge tracking, RuPay UPI rewards, family or shared cards.
 
-## Data model (approved, built -- see `api/prisma/schema.prisma`, 15 models)
+## Data model (approved, built -- see `api/prisma/schema.prisma`, 19 models)
 - User, Card (billing day + due day, credit limit, opening outstanding + opening date, `archivedAt` for removal)
+- SharedLimit (one credit limit used by several cards, via `Card.sharedLimitId`)
+- OpeningBalanceAdjustment (audit record of every opening balance correction)
+- Bank, BankAlias (canonical bank ids and the names people type for them)
 - Purchase (one real-world buy: merchant/category/channel/date/`totalAmountPaise`) + Transaction
   (one card's leg of a Purchase -- exactly one for a normal buy, 2+ for a split payment)
 - Refund (linked to a Transaction leg), CardPayment

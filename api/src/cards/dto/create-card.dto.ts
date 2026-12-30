@@ -1,4 +1,4 @@
-import { IsInt, IsOptional, IsString, Matches, Max, Min, MinLength } from 'class-validator';
+import { IsInt, IsOptional, IsString, Matches, Max, Min, MinLength, ValidateIf } from 'class-validator';
 
 // "YYYY-MM-DD" only -- this is the exact format @swipe-smart/rules-engine
 // requires (see dates.ts). A Date object or any other format is rejected
@@ -6,13 +6,15 @@ import { IsInt, IsOptional, IsString, Matches, Max, Min, MinLength } from 'class
 // rules engine.
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
+/** Largest amount the database's integer columns hold. */
+export const MAX_PAISE = 2_147_483_647;
+
 export class CreateCardDto {
   @IsString()
   @MinLength(1)
   name!: string;
 
-  @IsString()
-  @MinLength(1)
+  @Matches(/\S/, { message: 'bank must not be blank' })
   bank!: string;
 
   /** CardProduct.id, if this card is linked to a known catalogue entry. */
@@ -20,9 +22,18 @@ export class CreateCardDto {
   @IsString()
   productId?: string;
 
+  /** Required for a card with its own limit; must be omitted when sharedLimitWithCardId is set. */
+  @ValidateIf((_, value) => value !== undefined)
   @IsInt()
   @Min(1)
-  creditLimitPaise!: number;
+  @Max(MAX_PAISE)
+  creditLimitPaise?: number;
+
+  /** Another of the user's cards, from the same bank, whose limit this card uses too. */
+  @ValidateIf((_, value) => value !== undefined)
+  @IsString()
+  @MinLength(1)
+  sharedLimitWithCardId?: string;
 
   @IsOptional()
   @IsInt()

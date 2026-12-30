@@ -1,10 +1,16 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
 import { Prisma } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { TransactionsService } from '../transactions/transactions.service';
 import { CurrentUserService } from '../users/current-user.service';
 import { CardsService } from './cards.service';
+import { AdjustOpeningBalanceDto } from './dto/adjust-opening-balance.dto';
+import { CreateCardDto } from './dto/create-card.dto';
+import { ChangeSharedLimitDto, LinkSharedLimitDto, UnlinkSharedLimitDto } from './dto/shared-limit.dto';
+import { UpdateCardDto } from './dto/update-card.dto';
 
 const USER_ID = 'user-1';
 const WARN_PERCENT = 30;
@@ -16,6 +22,8 @@ function baseCardRow(overrides: Partial<Record<string, unknown>> = {}) {
     productId: null,
     name: 'My SimplyCLICK',
     bank: 'SBI',
+    bankKey: 'sbi',
+    sharedLimitId: null,
     creditLimitPaise: 100_000_00,
     openingOutstandingPaise: 0,
     openingDate: new Date('2026-01-01T00:00:00.000Z'),
@@ -35,6 +43,7 @@ describe('CardsService', () => {
     cardProduct: Record<string, jest.Mock>;
     transaction: Record<string, jest.Mock>;
     cardPayment: Record<string, jest.Mock>;
+    openingBalanceAdjustment: Record<string, jest.Mock>;
     refund: Record<string, jest.Mock>;
     user: Record<string, jest.Mock>;
     capGroup: Record<string, jest.Mock>;
@@ -43,14 +52,19 @@ describe('CardsService', () => {
     rewardAccrual: Record<string, jest.Mock>;
     offerRedemption: Record<string, jest.Mock>;
     merchant: Record<string, jest.Mock>;
+    sharedLimit: Record<string, jest.Mock>;
+    $transaction: jest.Mock;
+    $executeRaw: jest.Mock;
+    $queryRaw: jest.Mock;
   };
 
   beforeEach(async () => {
     prisma = {
-      card: { create: jest.fn(), findMany: jest.fn(), updateMany: jest.fn(), findUniqueOrThrow: jest.fn(), findFirst: jest.fn(), deleteMany: jest.fn() },
+      card: { create: jest.fn(), update: jest.fn(), findMany: jest.fn(), updateMany: jest.fn(), findUniqueOrThrow: jest.fn(), findFirst: jest.fn().mockResolvedValue(baseCardRow()), deleteMany: jest.fn() },
       cardProduct: { findUnique: jest.fn(), findUniqueOrThrow: jest.fn() },
       transaction: { findMany: jest.fn().mockResolvedValue([]), count: jest.fn().mockResolvedValue(0) },
       cardPayment: { findMany: jest.fn().mockResolvedValue([]), count: jest.fn().mockResolvedValue(0) },
+      openingBalanceAdjustment: { count: jest.fn().mockResolvedValue(0) },
       refund: { findMany: jest.fn().mockResolvedValue([]) },
       user: { findUniqueOrThrow: jest.fn().mockResolvedValue({ id: USER_ID, utilisationWarnPercent: WARN_PERCENT }) },
       capGroup: { findMany: jest.fn().mockResolvedValue([]) },
@@ -59,6 +73,10 @@ describe('CardsService', () => {
       rewardAccrual: { findMany: jest.fn().mockResolvedValue([]) },
       offerRedemption: { findMany: jest.fn().mockResolvedValue([]) },
       merchant: { findMany: jest.fn().mockResolvedValue([]) },
+      sharedLimit: { create: jest.fn(), update: jest.fn(), deleteMany: jest.fn(), findUniqueOrThrow: jest.fn() },
+      $transaction: jest.fn((cb: (tx: unknown) => unknown) => cb(prisma)),
+      $executeRaw: jest.fn(),
+      $queryRaw: jest.fn(),
     };
 
     const moduleRef = await Test.createTestingModule({
@@ -252,6 +270,46 @@ describe('CardsService', () => {
     });
   });
 
+  // The shared-limit operations are covered against real PostgreSQL in
+  // shared-limit.concurrency.spec.ts.
+  describe('credit limit input', () => {
+    const input = { name: 'x', bank: 'SBI', openingDate: '2026-01-01', billingDay: 1, dueDay: 1 };
+
+    it('requires a limit unless the card shares one, and refuses both', async () => {
+      await expect(service.create(input)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(service.create({ ...input, creditLimitPaise: 1, sharedLimitWithCardId: 'card-2' })).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+      expect(prisma.card.create).not.toHaveBeenCalled();
+    });
+
+    it('refuses a limit on an ordinary edit of a linked card, without writing', async () => {
+      prisma.card.findFirst.mockResolvedValue(baseCardRow({ sharedLimitId: 'shared-1', creditLimitPaise: null }));
+      await expect(service.update('card-1', { name: 'New', creditLimitPaise: 5 })).rejects.toBeInstanceOf(ConflictException);
+      expect(prisma.card.updateMany).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [CreateCardDto, { ...input, creditLimitPaise: 0 }],
+      [CreateCardDto, { ...input, creditLimitPaise: null }],
+      [CreateCardDto, { ...input, creditLimitPaise: 1, bank: '  ' }],
+      [UpdateCardDto, { creditLimitPaise: null }],
+      [UnlinkSharedLimitDto, { creditLimitPaise: 1 }],
+      [UnlinkSharedLimitDto, { creditLimitPaise: 0, confirmCreditLimitPaise: 0 }],
+      [UnlinkSharedLimitDto, { creditLimitPaise: 1.5, confirmCreditLimitPaise: 1 }],
+      [UnlinkSharedLimitDto, { creditLimitPaise: 2_147_483_648, confirmCreditLimitPaise: 1 }],
+      [UnlinkSharedLimitDto, { creditLimitPaise: 1, confirmCreditLimitPaise: 1, remainingSharedLimitPaise: 0 }],
+      [UpdateCardDto, { openingOutstandingPaise: null }],
+      [UpdateCardDto, { openingDate: null }],
+      [AdjustOpeningBalanceDto, { openingOutstandingPaise: -1, openingDate: '2026-01-01', reason: 'x' }],
+      [AdjustOpeningBalanceDto, { openingOutstandingPaise: 1, openingDate: '2026-01-01', reason: '  ' }],
+      [ChangeSharedLimitDto, { limitPaise: -1 }],
+      [LinkSharedLimitDto, { withCardId: '' }],
+    ])('%p rejects %j', async (dto, body) => {
+      expect(await validate(plainToInstance(dto as new () => object, body))).toHaveLength(1);
+    });
+  });
+
   describe('archive', () => {
     it('sets archivedAt for an owned, not-yet-archived card', async () => {
       prisma.card.updateMany.mockResolvedValue({ count: 1 });
@@ -289,6 +347,12 @@ describe('CardsService', () => {
     it('refuses to delete a card with transaction history (ConflictException, not a raw DB error)', async () => {
       prisma.card.findFirst.mockResolvedValue(baseCardRow());
       prisma.transaction.count.mockResolvedValue(2);
+      await expect(service.remove('card-1')).rejects.toBeInstanceOf(ConflictException);
+      expect(prisma.card.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it('refuses to delete a card with an opening outstanding balance', async () => {
+      prisma.card.findFirst.mockResolvedValue(baseCardRow({ openingOutstandingPaise: 1 }));
       await expect(service.remove('card-1')).rejects.toBeInstanceOf(ConflictException);
       expect(prisma.card.deleteMany).not.toHaveBeenCalled();
     });

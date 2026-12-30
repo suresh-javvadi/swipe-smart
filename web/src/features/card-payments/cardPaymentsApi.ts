@@ -19,8 +19,8 @@ export const cardPaymentsApi = api.injectEndpoints({
       query: ({ id, body }) => ({ url: `/card-payments/${id}`, method: 'PATCH', body }),
       invalidatesTags: ['CardPayment', 'Card'],
     }),
-    deleteCardPayment: builder.mutation<void, string>({
-      query: (id) => ({ url: `/card-payments/${id}`, method: 'DELETE' }),
+    deleteCardPayment: builder.mutation<void, { id: string; confirmOverLimit?: boolean }>({
+      query: ({ id, confirmOverLimit }) => ({ url: `/card-payments/${id}${confirmOverLimit ? '?confirmOverLimit=true' : ''}`, method: 'DELETE' }),
       invalidatesTags: ['CardPayment', 'Card'],
     }),
   }),

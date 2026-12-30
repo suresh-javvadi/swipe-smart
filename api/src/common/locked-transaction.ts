@@ -12,6 +12,16 @@ import { PrismaService } from '../prisma/prisma.service';
 const LOCK_TIMEOUT_SQL = Prisma.sql`SET LOCAL lock_timeout = '5s'`;
 const TRANSACTION_OPTIONS = { timeout: 10_000, maxWait: 5_000 };
 
+/**
+ * Runs read-only `fn` against one snapshot of the database, so figures
+ * built from several queries never mix the states before and after
+ * someone else's write. Takes no locks; anything that writes must use
+ * runLocked and re-read under its locks.
+ */
+export async function readSnapshot<T>(prisma: PrismaService, fn: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+  return prisma.$transaction(fn, { ...TRANSACTION_OPTIONS, isolationLevel: 'RepeatableRead' });
+}
+
 function isLockTimeoutError(err: unknown): boolean {
   if (!(err instanceof Prisma.PrismaClientKnownRequestError) || err.code !== 'P2010') return false;
   return JSON.stringify(err.meta ?? {}).includes('55P03');
