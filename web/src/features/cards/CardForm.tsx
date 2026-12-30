@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { Button, ErrorState, Field, Input, Select } from '../../components/ui';
+import { useState } from 'react';
+import { Button, Combobox, ErrorState, Field, Input, StepHeading } from '../../components/ui';
 import { useListCardProductsQuery } from './cardsApi';
 import { paiseToRupeesString, rupeesStringToPaise } from './money';
 import type { Card, CreateCardInput, UpdateCardInput } from './types';
@@ -30,7 +30,6 @@ export function CardForm({ initial, onSubmit, onCancel, submitting, serverError 
   const [name, setName] = useState(initial?.name ?? '');
   const [bank, setBank] = useState(initial?.bank ?? '');
   const [productId, setProductId] = useState(initial?.productId ?? NO_PRODUCT);
-  const [productSearch, setProductSearch] = useState('');
   const [creditLimit, setCreditLimit] = useState(initial ? paiseToRupeesString(initial.creditLimitPaise) : '');
   const [openingOutstanding, setOpeningOutstanding] = useState(
     initial ? paiseToRupeesString(initial.openingOutstandingPaise) : '0.00',
@@ -41,13 +40,6 @@ export function CardForm({ initial, onSubmit, onCancel, submitting, serverError 
   const [errors, setErrors] = useState<FieldErrors>({});
 
   const { data: products, isLoading: productsLoading, isError: productsError, refetch: refetchProducts } = useListCardProductsQuery();
-
-  const filteredProducts = useMemo(() => {
-    if (!products) return [];
-    const q = productSearch.trim().toLowerCase();
-    if (!q) return products;
-    return products.filter((p) => p.name.toLowerCase().includes(q) || p.bank.toLowerCase().includes(q));
-  }, [products, productSearch]);
 
   function validate(): { input: CreateCardInput | UpdateCardInput } | { errors: FieldErrors } {
     const nextErrors: FieldErrors = {};
@@ -98,73 +90,82 @@ export function CardForm({ initial, onSubmit, onCancel, submitting, serverError 
   }
 
   return (
-    <form className="flex flex-col gap-4" onSubmit={handleSubmit} noValidate>
-      <Field label="Card name" htmlFor="name" error={errors.name}>
-        <Input id="name" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. My SimplyCLICK" />
-      </Field>
+    <form className="flex flex-col gap-2" onSubmit={handleSubmit} noValidate>
+      <div className="flex flex-col gap-2.5 rounded-2xl border border-slate-100 bg-white p-3 sm:p-4">
+        <StepHeading step={1} title="Which card is this?" />
 
-      <Field label="Bank" htmlFor="bank" error={errors.bank}>
-        <Input id="bank" value={bank} onChange={(e) => setBank(e.target.value)} placeholder="e.g. SBI" />
-      </Field>
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          <Field label="Card name" htmlFor="name" error={errors.name}>
+            <Input id="name" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. My SimplyCLICK" />
+          </Field>
+          <Field label="Bank" htmlFor="bank" error={errors.bank}>
+            <Input id="bank" value={bank} onChange={(e) => setBank(e.target.value)} placeholder="e.g. SBI" />
+          </Field>
+        </div>
 
-      <Field label="Card product (optional)" htmlFor="productId">
-        {productsLoading && <p className="text-sm text-slate-500">Loading card products…</p>}
-        {productsError && <ErrorState message="Couldn't load card products." onRetry={refetchProducts} />}
-        {!productsLoading && !productsError && products && (
-          <div className="flex flex-col gap-2">
-            {products.length > 5 && (
+        <Field label="Card product (optional)" htmlFor="productId" hint="Links to the catalogue so reward caps and offers can be tracked">
+          {productsError && <ErrorState message="Couldn't load card products." onRetry={refetchProducts} />}
+          {!productsError && (
+            <Combobox
+              id="productId"
+              items={(products ?? []).map((p) => ({ id: p.id, label: `${p.bank} ${p.name}` }))}
+              value={productId}
+              onSelect={(id) => setProductId(id)}
+              placeholder="Search by bank or product name…"
+              loading={productsLoading}
+              emptyText="No card products in the catalogue yet."
+            />
+          )}
+          {productId !== NO_PRODUCT && (
+            <button
+              type="button"
+              onClick={() => setProductId(NO_PRODUCT)}
+              className="self-start text-xs font-medium text-slate-500 hover:text-slate-700 hover:underline"
+            >
+              Don't track reward caps/offers for this card
+            </button>
+          )}
+        </Field>
+
+        <div className="border-t border-slate-100 pt-2.5">
+          <StepHeading step={2} title="Credit limit &amp; opening balance" />
+          <div className="mt-2 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <Field label="Credit limit (₹)" htmlFor="creditLimit" error={errors.creditLimit}>
+              <Input id="creditLimit" inputMode="decimal" value={creditLimit} onChange={(e) => setCreditLimit(e.target.value)} />
+            </Field>
+            <Field label="Opening outstanding (₹)" htmlFor="openingOutstanding" error={errors.openingOutstanding}>
               <Input
-                id="productSearch"
-                type="search"
-                value={productSearch}
-                onChange={(e) => setProductSearch(e.target.value)}
-                placeholder="Search by bank or product name…"
+                id="openingOutstanding"
+                inputMode="decimal"
+                value={openingOutstanding}
+                onChange={(e) => setOpeningOutstanding(e.target.value)}
               />
-            )}
-            <Select id="productId" value={productId} onChange={(e) => setProductId(e.target.value)}>
-              <option value={NO_PRODUCT}>No product — don't track reward caps/offers for this card</option>
-              {filteredProducts.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.bank} — {p.name}
-                </option>
-              ))}
-            </Select>
-            {products.length === 0 && <p className="text-sm text-slate-500">No card products in the catalogue yet.</p>}
+            </Field>
           </div>
-        )}
-      </Field>
+          <div className="mt-2">
+            <Field label="Opening date" htmlFor="openingDate" error={errors.openingDate}>
+              <Input id="openingDate" type="date" value={openingDate} onChange={(e) => setOpeningDate(e.target.value)} />
+            </Field>
+          </div>
+        </div>
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <Field label="Credit limit (Rs)" htmlFor="creditLimit" error={errors.creditLimit}>
-          <Input id="creditLimit" inputMode="decimal" value={creditLimit} onChange={(e) => setCreditLimit(e.target.value)} />
-        </Field>
-        <Field label="Opening outstanding (Rs)" htmlFor="openingOutstanding" error={errors.openingOutstanding}>
-          <Input
-            id="openingOutstanding"
-            inputMode="decimal"
-            value={openingOutstanding}
-            onChange={(e) => setOpeningOutstanding(e.target.value)}
-          />
-        </Field>
-      </div>
-
-      <Field label="Opening date" htmlFor="openingDate" error={errors.openingDate}>
-        <Input id="openingDate" type="date" value={openingDate} onChange={(e) => setOpeningDate(e.target.value)} />
-      </Field>
-
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <Field label="Billing day" htmlFor="billingDay" error={errors.billingDay} hint="Day of month the statement generates">
-          <Input id="billingDay" type="number" min={1} max={31} value={billingDay} onChange={(e) => setBillingDay(e.target.value)} />
-        </Field>
-        <Field label="Due day" htmlFor="dueDay" error={errors.dueDay} hint="Day of month payment is due">
-          <Input id="dueDay" type="number" min={1} max={31} value={dueDay} onChange={(e) => setDueDay(e.target.value)} />
-        </Field>
+        <div className="border-t border-slate-100 pt-2.5">
+          <StepHeading step={3} title="Billing cycle" />
+          <div className="mt-2 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <Field label="Billing day" htmlFor="billingDay" error={errors.billingDay} hint="Day of month the statement generates">
+              <Input id="billingDay" type="number" min={1} max={31} value={billingDay} onChange={(e) => setBillingDay(e.target.value)} />
+            </Field>
+            <Field label="Due day" htmlFor="dueDay" error={errors.dueDay} hint="Day of month payment is due">
+              <Input id="dueDay" type="number" min={1} max={31} value={dueDay} onChange={(e) => setDueDay(e.target.value)} />
+            </Field>
+          </div>
+        </div>
       </div>
 
       {serverError && <ErrorState message={serverError} />}
 
-      <div className="flex gap-2 pt-1">
-        <Button type="submit" variant="primary" disabled={submitting}>
+      <div className="flex flex-col gap-2 pt-1 sm:flex-row">
+        <Button type="submit" variant="primary" size="md" disabled={submitting} className="flex-1 py-2.5 text-base shadow-sm sm:flex-none">
           {submitting ? 'Saving…' : initial ? 'Save changes' : 'Add card'}
         </Button>
         <Button type="button" onClick={onCancel} disabled={submitting}>

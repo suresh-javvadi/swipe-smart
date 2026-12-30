@@ -95,7 +95,7 @@ export function RefundForm({ legs, onSubmit, submitting, serverError }: RefundFo
       </Field>
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <Field label="Refund amount (Rs)" htmlFor="refundAmount" error={errors.amount}>
+        <Field label="Refund amount (₹)" htmlFor="refundAmount" error={errors.amount}>
           <Input id="refundAmount" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />
         </Field>
         <Field label="Refund date" htmlFor="refundDate" error={errors.date}>

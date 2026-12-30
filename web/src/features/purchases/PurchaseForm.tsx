@@ -218,8 +218,8 @@ export function PurchaseForm({
   );
 
   return (
-    <form className="flex flex-col gap-6" onSubmit={handleSubmit} noValidate>
-      <div className="flex flex-col gap-5 rounded-2xl border border-emerald-100 bg-gradient-to-br from-emerald-50/70 to-white p-5 sm:p-6">
+    <form className="flex flex-col gap-4" onSubmit={handleSubmit} noValidate>
+      <div className="flex flex-col gap-4 rounded-2xl border border-emerald-100 bg-gradient-to-br from-emerald-50/70 to-white p-4 sm:p-5">
         <StepHeading step={1} title="What are you buying?" />
 
         <div className="flex flex-row items-start justify-between gap-2 sm:gap-4">
@@ -365,14 +365,14 @@ export function PurchaseForm({
         )}
       </div>
 
-      <div className="flex flex-col gap-3 rounded-2xl border border-slate-100 bg-white p-5 sm:p-6">
+      <div className="flex flex-col gap-3 rounded-2xl border border-slate-100 bg-white p-4 sm:p-5">
         <StepHeading
           step={2}
           title="Check the best card to use"
           subtitle="See what each card would earn before you pay"
         />
         <p className="-mt-1 text-xs text-slate-400">
-          Just checking? You can stop here — saving below is only for purchases
+          Just checking? You can stop here. Saving below is only for purchases
           you want tracked for caps and rewards.
         </p>
 
@@ -497,7 +497,7 @@ export function PurchaseForm({
         )}
       </div>
 
-      <fieldset className="flex flex-col gap-3 rounded-2xl border border-slate-100 bg-white p-5 sm:p-6">
+      <fieldset className="flex flex-col gap-3 rounded-2xl border border-slate-100 bg-white p-4 sm:p-5">
         <legend className="w-full">
           <StepHeading step={3} title="Pay with" />
         </legend>
@@ -590,7 +590,7 @@ export function PurchaseForm({
             ? "Saving…"
             : initial
               ? "Save changes"
-              : "I've paid — save this purchase"}
+              : "I've paid, save this purchase"}
         </Button>
         <Button type="button" onClick={onCancel} disabled={submitting}>
           {initial ? "Cancel" : "Clear"}

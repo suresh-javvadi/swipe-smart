@@ -55,7 +55,7 @@ export function Field({
   children: ReactNode;
 }) {
   return (
-    <div className="flex flex-col gap-1.5">
+    <div className="flex flex-col gap-1">
       <label htmlFor={htmlFor} className="text-sm font-medium text-slate-700">
         {label}
       </label>
@@ -71,7 +71,7 @@ export function Field({
 }
 
 const fieldBase =
-  'w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-slate-900 placeholder:text-slate-400 ' +
+  'w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 placeholder:text-slate-400 ' +
   'focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 disabled:bg-slate-100 disabled:text-slate-400';
 
 export function Input({ className, ...props }: InputHTMLAttributes<HTMLInputElement>) {
@@ -233,22 +233,36 @@ export function cardGradientFor(name: string): string {
 }
 
 /** A stylized plastic-card face: gradient background, chip glyph, bank + card name. Purely visual, no fabricated numbers. */
+export interface CreditCardStat {
+  label: string;
+  value: string;
+  warn?: boolean;
+}
+
 export function CreditCardFace({
   bank,
   name,
   muted,
   square = false,
+  availableLabel,
+  availableValue,
+  stats,
 }: {
   bank: string;
   name: string;
   muted?: boolean;
   /** When embedded above a white body, keep the bottom edge square so the two sections read as one card. */
   square?: boolean;
+  /** Shown in the card face's otherwise-empty middle, e.g. "Available credit" + a formatted amount. */
+  availableLabel?: string;
+  availableValue?: string;
+  /** Small label/value pairs (credit limit, outstanding, utilisation, …), laid out in a fixed-width row so every card's height stays consistent. */
+  stats?: CreditCardStat[];
 }) {
   return (
     <div
       className={cx(
-        'relative flex aspect-[1.6/1] w-full flex-col justify-between overflow-hidden bg-gradient-to-br p-4 text-white shadow-md sm:p-5',
+        'relative flex w-full flex-col justify-between gap-1.5 overflow-hidden bg-gradient-to-br p-3 text-white shadow-md sm:p-3.5',
         square ? 'rounded-t-2xl' : 'rounded-2xl',
         cardGradientFor(bank),
         muted && 'grayscale',
@@ -258,11 +272,32 @@ export function CreditCardFace({
         aria-hidden="true"
         className="pointer-events-none absolute -right-8 -top-10 h-36 w-36 rounded-full bg-white/10"
       />
-      <div className="flex items-start justify-between">
+      <div className="relative flex items-start justify-between">
         <span className="text-xs font-medium uppercase tracking-wide text-white/80">{bank}</span>
         <span className="h-5 w-7 rounded-[4px] bg-white/25" aria-hidden="true" />
       </div>
-      <p className="truncate text-lg font-semibold tracking-wide sm:text-xl">{name}</p>
+      {availableValue && (
+        <div className="relative">
+          <span className="text-[11px] font-medium uppercase tracking-wide text-white/70">{availableLabel}</span>
+          <p className="font-mono text-xl font-bold tabular-nums tracking-tight sm:text-2xl">{availableValue}</p>
+        </div>
+      )}
+      {stats && stats.length > 0 && (
+        // A fixed grid (not flex-wrap) so the row never wraps to a second
+        // line on one card but not another -- that was what made card
+        // heights inconsistent the first time this was tried.
+        <div className="relative grid grid-cols-3 gap-1.5">
+          {stats.map((s) => (
+            <div key={s.label} className="flex min-w-0 flex-col">
+              <span className="truncate text-[10px] font-medium uppercase tracking-wide text-white/60">{s.label}</span>
+              <span className={cx('font-mono text-[11px] font-semibold leading-tight tabular-nums sm:text-xs', s.warn ? 'text-amber-300' : 'text-white')}>
+                {s.value}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+      <p className="relative truncate text-base font-semibold tracking-wide sm:text-lg">{name}</p>
     </div>
   );
 }
@@ -471,6 +506,63 @@ export function AmountInput({ className, ...props }: InputHTMLAttributes<HTMLInp
     <div className="relative">
       <span className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3 text-sm font-medium text-slate-400">₹</span>
       <input inputMode="decimal" className={cx(fieldBase, 'pl-7 font-medium', className)} {...props} />
+    </div>
+  );
+}
+
+export function Modal({
+  open,
+  onClose,
+  title,
+  children,
+}: {
+  open: boolean;
+  onClose: () => void;
+  title?: string;
+  children: ReactNode;
+}) {
+  const closeRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (open) closeRef.current?.focus();
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') onClose();
+    }
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-900/40 p-4 pt-10 sm:items-center sm:pt-4">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        className="w-full max-w-2xl rounded-2xl bg-white shadow-xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-slate-100 px-4 py-2">
+          <h2 className="text-sm font-semibold text-slate-900">{title}</h2>
+          <button
+            ref={closeRef}
+            type="button"
+            aria-label="Close"
+            onClick={onClose}
+            className="rounded-full p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600"
+          >
+            <svg viewBox="0 0 20 20" fill="none" className="h-4 w-4" stroke="currentColor" strokeWidth={1.5}>
+              <path d="M5 5l10 10M15 5L5 15" strokeLinecap="round" />
+            </svg>
+          </button>
+        </div>
+        <div className="max-h-[85vh] overflow-y-auto p-3 sm:p-4">{children}</div>
+      </div>
     </div>
   );
 }

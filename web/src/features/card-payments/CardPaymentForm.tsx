@@ -55,7 +55,7 @@ export function CardPaymentForm({ cards, initial, onSubmit, onCancel, submitting
       )}
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <Field label="Payment amount (Rs)" htmlFor="paymentAmount" error={errors.amount}>
+        <Field label="Payment amount (₹)" htmlFor="paymentAmount" error={errors.amount}>
           <Input id="paymentAmount" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />
         </Field>
         <Field label="Payment date" htmlFor="paymentDate" error={errors.date}>

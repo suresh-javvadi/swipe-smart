@@ -15,5 +15,5 @@ export function rupeesStringToPaise(value: string): number | null {
 }
 
 export function formatPaiseAsRupees(paise: number): string {
-  return `Rs ${(paise / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return `₹${(paise / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
