@@ -6,9 +6,9 @@ import { ChangeSharedLimitDto, LinkSharedLimitDto, UnlinkSharedLimitDto } from '
 import { UpdateCardDto } from './dto/update-card.dto';
 
 // NestJS concept: @Controller('cards') prefixes every route here with
-// /cards (and, via main.ts's global prefix, /api). There's no auth guard
-// yet (Phase 1's "Login (last)" isn't built) -- CardsService resolves
-// "the current user" itself via CurrentUserService.
+// /cards (and, via the global prefix, /api). The app-wide AuthGuard has
+// already verified the session; CardsService reads the user from
+// CurrentUserService.
 @Controller('cards')
 export class CardsController {
   constructor(private readonly cardsService: CardsService) {}

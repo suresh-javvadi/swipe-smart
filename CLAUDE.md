@@ -678,12 +678,12 @@ At the end of each session, update "Progress" and record any new decision in thi
   - Axis NEO is seeded from Axis's own pages (see Seed data) and linked to the user's card.
   - `CardProduct.ownerId`: null is a **system** product, owned by `prisma/seed.ts` and
     read-only in the app (403); otherwise it is the user's own **custom** product. Bank and
-    name are unique across both, by `bankKey` + `nameKey` (filled by a trigger). A future
+    name are compared by `bankKey` + `nameKey` (filled by a trigger). A future
     `BankAlias` migration must re-key `CardProduct` too, not just `Card`/`SharedLimit`.
   - `seed.ts` (`seedCatalogue()`) only adds missing system rows. It never updates one: if an
     existing system row differs, it aborts and changes nothing. To change a system rate, set
     `validTo` on the old row in seed.ts (the one update it allows) and add a new row. It
-    skips a product the user already added under the same bank and name, with a warning.
+    never looks at custom products, even one with the same bank and name.
   - API: `/catalogue/products` (`api/src/catalogue/card-products.*`). Every write locks the
     CardProduct row FOR UPDATE; purchases take it FOR SHARE (`lockCatalogue`). Lock order is
     now Purchase, Cards, SharedLimit, **CardProduct**, Offer.
@@ -711,7 +711,34 @@ At the end of each session, update "Progress" and record any new decision in thi
   - No reward, offer or recommendation logic reads it. Do not restrict an offer by network
     without verified terms that say so.
   - Tests: rules-engine 132, api 166, real-PostgreSQL 93.
-- Next: Phase 1 login
+- Done (31 Dec 2026): **login**, migrated and claimed by the owner (`api/src/auth/`,
+  `web/src/features/auth/`, migration `20261230230000_login_and_ownership`) --
+  - Email and password (scrypt), sessions in the `Session` table (only a SHA-256 of the token;
+    30 days in total, 7 days unused). Deleting the row ends the session.
+  - `AuthGuard` is app-wide: every route needs a login unless marked `@Public()`. Services get
+    the user from `CurrentUserService`, which reads the verified session of this request and has
+    no fallback user. Never accept a user id from the client.
+  - Every write needs an `Origin` listed in `CORS_ORIGIN` and, when logged in, the session's
+    CSRF token in `X-CSRF-Token`.
+  - Phone at home: `ALLOW_LOCAL_NETWORK=true` also accepts private-network addresses on ports
+    5173/5174 (`allowed-origins.ts`), and `COOKIE_SECURE=false` lets the cookie work over http.
+    Both are for development on trusted Wi-Fi only; the first is ignored in production.
+  - **Owner claim**: the pre-login `owner@swipesmart.local` user is claimed once with
+    `npm run claim-owner` (from `api/`, while the API runs and `OWNER_CLAIM_SECRET` is set). The
+    user keeps its id, so no other row changes. A trigger on `OwnerSetup` closes it for good.
+    Registration is refused until then. The web app never handles the secret.
+  - Forgotten password: `npm run reset-password` from `api/`. It ends all of that user's sessions.
+  - Offer uses are counted per user (built-in products are shared). Row locks in
+    `TransactionsService` name the user, so nobody can lock another user's rows.
+  - Custom product names are unique per user, built-in ones among themselves by a partial index
+    Prisma cannot express: keep it when a new migration is generated. A user cannot copy a
+    built-in product's name.
+  - A new route must be added to `auth.concurrency.spec.ts`, which lists all routes and fails
+    otherwise; one that takes an id needs a cross-user case there.
+  - Limits: emails are not verified, rate limits are in memory and per IP address (behind a
+    proxy everyone shares one), shops and categories are shared by all users.
+  - Tests: rules-engine 132, api 180, real-PostgreSQL 120.
+- Next: Phase 1 is complete; the user picks what comes next
 - Open questions: none
 
 ## Local dev environment
@@ -785,8 +812,9 @@ Same issue for offers that apply to only one card network: `Card.network` is rec
 card linked to a product still gets every offer on it. Fix (not built): an optional network on
 Offer/RewardRule, unset meaning any network.
 
-## Data model (approved, built -- see `api/prisma/schema.prisma`, 21 models)
+## Data model (approved, built -- see `api/prisma/schema.prisma`, 23 models)
 - User, Card (billing day + due day, credit limit, opening outstanding + opening date, `archivedAt` for removal)
+- Session (a logged-in browser), OwnerSetup (the one-time owner claim)
 - SharedLimit (one credit limit used by several cards, via `Card.sharedLimitId`)
 - OpeningBalanceAdjustment (audit record of every opening balance correction)
 - Bank, BankAlias (canonical bank ids and the names people type for them)

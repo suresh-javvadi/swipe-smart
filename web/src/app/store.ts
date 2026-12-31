@@ -1,13 +1,12 @@
 import { configureStore } from '@reduxjs/toolkit';
 import { setupListeners } from '@reduxjs/toolkit/query';
+import authReducer from '../features/auth/authSlice';
 import { api } from './api';
-import appReducer from './appSlice';
 
 export const store = configureStore({
   reducer: {
-    app: appReducer,
+    auth: authReducer,
     [api.reducerPath]: api.reducer,
-    // further feature slices (transactions, bestCard, bills, ...) get added here
   },
   middleware: (getDefaultMiddleware) => getDefaultMiddleware().concat(api.middleware),
 });

@@ -113,7 +113,7 @@ describe('CardPaymentsService', () => {
       expect(prisma.$queryRaw).toHaveBeenCalled();
       const [strings] = prisma.$queryRaw.mock.calls[0];
       expect(strings.join('?')).toContain('FOR UPDATE');
-      expect(transactions.lockCards).toHaveBeenCalledWith(prisma, [CARD_ID]);
+      expect(transactions.lockCards).toHaveBeenCalledWith(prisma, [CARD_ID], USER_ID);
       expect(transactions.lockCards.mock.invocationCallOrder[0]).toBeLessThan(prisma.$queryRaw.mock.invocationCallOrder[0]);
       expect(transactions.guardLimit).toHaveBeenCalledWith(prisma, CARD_ID, undefined, expect.any(Function));
     });
@@ -129,7 +129,7 @@ describe('CardPaymentsService', () => {
     it('deletes an owned payment', async () => {
       prisma.cardPayment.findFirst.mockResolvedValue({ id: 'payment-1', cardId: CARD_ID });
       await service.remove('payment-1');
-      expect(transactions.lockCards).toHaveBeenCalledWith(prisma, [CARD_ID]);
+      expect(transactions.lockCards).toHaveBeenCalledWith(prisma, [CARD_ID], USER_ID);
       expect(transactions.guardLimit).toHaveBeenCalledWith(prisma, CARD_ID, false, expect.any(Function));
       expect(prisma.cardPayment.delete).toHaveBeenCalledWith({ where: { id: 'payment-1' } });
     });

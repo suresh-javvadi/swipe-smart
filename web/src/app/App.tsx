@@ -1,10 +1,16 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useDispatch, useSelector } from 'react-redux';
 import { BagIcon, CardIcon, CatalogueIcon, PaymentIcon, RefundIcon } from '../components/icons';
+import { ErrorState } from '../components/ui';
+import { AccountMenu } from '../features/auth/AccountMenu';
+import { loadSession } from '../features/auth/authApi';
+import { LoginPage } from '../features/auth/LoginPage';
 import { CardPaymentsPage } from '../features/card-payments/CardPaymentsPage';
 import { CardsPage } from '../features/cards/CardsPage';
 import { CataloguePage } from '../features/catalogue/CataloguePage';
 import { PurchasesPage } from '../features/purchases/PurchasesPage';
 import { RefundsPage } from '../features/refunds/RefundsPage';
+import type { AppDispatch, RootState } from './store';
 
 type TabId = 'cards' | 'purchases' | 'refunds' | 'payments' | 'catalogue';
 
@@ -17,6 +23,23 @@ const TABS: { id: TabId; label: string; icon: typeof CardIcon }[] = [
 ];
 
 export function App() {
+  const dispatch = useDispatch<AppDispatch>();
+  const status = useSelector((state: RootState) => state.auth.status);
+
+  useEffect(() => {
+    void loadSession(dispatch);
+  }, [dispatch]);
+
+  if (status === 'signedIn') return <SignedInApp />;
+  if (status === 'signedOut') return <LoginPage />;
+  return (
+    <main className="mx-auto flex min-h-dvh max-w-sm flex-col justify-center px-4">
+      {status === 'failed' && <ErrorState message="Could not reach SwipeSmart." onRetry={() => void loadSession(dispatch)} />}
+    </main>
+  );
+}
+
+function SignedInApp() {
   const [activeTab, setActiveTab] = useState<TabId>('purchases');
 
   return (
@@ -49,6 +72,7 @@ export function App() {
             );
           })}
         </nav>
+        <AccountMenu />
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -56,6 +80,7 @@ export function App() {
         <header className="flex items-center gap-2 border-b border-slate-200 bg-white px-4 py-3 md:hidden">
           <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-600 text-sm font-bold text-white">S</div>
           <span className="text-base font-semibold tracking-tight text-slate-900">SwipeSmart</span>
+          <AccountMenu className="ml-auto" />
         </header>
 
         <main className="flex-1 overflow-y-auto px-4 pb-24 pt-6 sm:px-6 md:pb-10 lg:px-10">

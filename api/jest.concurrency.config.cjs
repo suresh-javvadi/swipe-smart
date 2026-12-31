@@ -10,5 +10,6 @@ module.exports = {
   rootDir: 'src',
   testRegex: '.*\\.concurrency\\.spec\\.ts$',
   moduleFileExtensions: ['js', 'json', 'ts'],
+  setupFiles: ['<rootDir>/../jest.concurrency.setup.cjs'],
   testTimeout: 30_000,
 };

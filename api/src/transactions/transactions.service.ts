@@ -95,12 +95,15 @@ export class TransactionsService {
    * Any SharedLimit these cards use is locked next, so purchases on two
    * *different* cards of one shared limit serialize too. It must be a
    * second statement: it reads membership that the card locks made stable.
+   *
+   * Every lock here names the user, so a request that sends someone else's
+   * ids cannot make that person wait.
    */
-  async lockCards(tx: Prisma.TransactionClient, cardIds: readonly string[]): Promise<void> {
+  async lockCards(tx: Prisma.TransactionClient, cardIds: readonly string[], userId: string): Promise<void> {
     const sorted = [...new Set(cardIds)].sort();
     if (sorted.length === 0) return;
-    await tx.$queryRaw`SELECT id FROM "Card" WHERE id = ANY(${sorted}::text[]) ORDER BY id FOR UPDATE`;
-    await tx.$queryRaw`SELECT id FROM "SharedLimit" WHERE id IN (SELECT "sharedLimitId" FROM "Card" WHERE id = ANY(${sorted}::text[])) ORDER BY id FOR UPDATE`;
+    await tx.$queryRaw`SELECT id FROM "Card" WHERE id = ANY(${sorted}::text[]) AND "userId" = ${userId} ORDER BY id FOR UPDATE`;
+    await tx.$queryRaw`SELECT id FROM "SharedLimit" WHERE id IN (SELECT "sharedLimitId" FROM "Card" WHERE id = ANY(${sorted}::text[]) AND "userId" = ${userId}) ORDER BY id FOR UPDATE`;
   }
 
   /**
@@ -109,8 +112,8 @@ export class TransactionsService {
    * don't block each other with it; only a catalogue change does. Taken
    * after lockCards and before lockOffer.
    */
-  async lockCatalogue(tx: Prisma.TransactionClient, cardIds: readonly string[]): Promise<void> {
-    await tx.$queryRaw`SELECT id FROM "CardProduct" WHERE id IN (SELECT "productId" FROM "Card" WHERE id = ANY(${[...cardIds]}::text[])) ORDER BY id FOR SHARE`;
+  async lockCatalogue(tx: Prisma.TransactionClient, cardIds: readonly string[], userId: string): Promise<void> {
+    await tx.$queryRaw`SELECT id FROM "CardProduct" WHERE id IN (SELECT "productId" FROM "Card" WHERE id = ANY(${[...cardIds]}::text[]) AND "userId" = ${userId}) ORDER BY id FOR SHARE`;
   }
 
   /**
@@ -119,13 +122,13 @@ export class TransactionsService {
    * offer blocks until the first commits, instead of both reading "uses
    * so far" as the same (stale) number and both proceeding past the limit.
    */
-  async lockOffer(tx: Prisma.TransactionClient, offerId: string): Promise<void> {
-    await tx.$queryRaw`SELECT id FROM "Offer" WHERE id = ${offerId} FOR UPDATE`;
+  async lockOffer(tx: Prisma.TransactionClient, offerId: string, userId: string): Promise<void> {
+    await tx.$queryRaw`SELECT id FROM "Offer" WHERE id = ${offerId} AND "productId" IN (SELECT "productId" FROM "Card" WHERE "userId" = ${userId}) FOR UPDATE`;
   }
 
   /** Row-locks one purchase, so a concurrent edit/delete of the very same purchase serializes instead of racing. */
-  async lockPurchase(tx: Prisma.TransactionClient, purchaseId: string): Promise<void> {
-    await tx.$queryRaw`SELECT id FROM "Purchase" WHERE id = ${purchaseId} FOR UPDATE`;
+  async lockPurchase(tx: Prisma.TransactionClient, purchaseId: string, userId: string): Promise<void> {
+    await tx.$queryRaw`SELECT id FROM "Purchase" WHERE id = ${purchaseId} AND id IN (SELECT t."purchaseId" FROM "Transaction" t JOIN "Card" c ON c.id = t."cardId" WHERE c."userId" = ${userId}) FOR UPDATE`;
   }
 
   /**
@@ -325,7 +328,12 @@ export class TransactionsService {
     const offerIds = offerRows.map((o) => o.id);
     const redemptionRows = offerIds.length
       ? await client.offerRedemption.findMany({
-          where: { offerId: { in: offerIds }, ...(opts?.excludePurchaseId && { purchaseId: { not: opts.excludePurchaseId } }) },
+          // Built-in products are shared, so only this user's own uses count.
+          where: {
+            offerId: { in: offerIds },
+            purchase: { transactions: { some: { card: { userId: card.userId } } } },
+            ...(opts?.excludePurchaseId && { purchaseId: { not: opts.excludePurchaseId } }),
+          },
           include: { purchase: { select: { date: true } } },
         })
       : [];

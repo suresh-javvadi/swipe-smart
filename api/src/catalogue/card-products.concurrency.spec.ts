@@ -480,12 +480,10 @@ describe('Card catalogue management (real PostgreSQL, throwaway database)', () =
     });
 
     it('leaves a custom product alone even when it has the name of a seeded one', async () => {
-      const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
       const custom = await newProduct({ bank: 'Axis Bank', name: 'NEO' });
       await seedCatalogue(db);
       expect(await s.products.get(custom.id)).toEqual(custom);
-      expect(await db.cardProduct.count({ where: { bankKey: 'axis', nameKey: (await db.cardProduct.findUniqueOrThrow({ where: { id: custom.id } })).nameKey } })).toBe(1);
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining('Skipped'));
+      expect(await db.cardProduct.count({ where: { bankKey: 'axis', nameKey: (await db.cardProduct.findUniqueOrThrow({ where: { id: custom.id } })).nameKey, ownerId: null } })).toBe(1);
     });
 
     it('stops, changing nothing, when a seeded rule was altered', async () => {

@@ -73,7 +73,7 @@ export class CardPaymentsService {
     const where = { id, card: { userId } };
     const found = await tx.cardPayment.findFirst({ where }); // cardId never changes, so it is safe to lock by
     if (!found) throw new NotFoundException('Card payment not found');
-    await this.transactions.lockCards(tx, [found.cardId]);
+    await this.transactions.lockCards(tx, [found.cardId], userId);
     await tx.$queryRaw`SELECT id FROM "CardPayment" WHERE id = ${id} FOR UPDATE`;
     const payment = await tx.cardPayment.findFirst({ where });
     if (!payment) throw new NotFoundException('Card payment not found');

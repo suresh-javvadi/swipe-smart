@@ -5,7 +5,8 @@
 //
 // Safe to rerun at any time. It creates what is missing in one transaction
 // and never overwrites what is there:
-//  - products added in the app (they have an owner) are skipped entirely;
+//  - products added in the app (they have an owner) are never looked at,
+//    even when one has the same bank and name as a built-in one;
 //  - a system rule, cap, offer or point value that differs from this file
 //    aborts the seed, because changing it in place would change how past
 //    purchases are calculated. To update a system product, give the old row
@@ -38,20 +39,12 @@ const comparable = (value: unknown) => (value instanceof Date ? value.toISOStrin
 /** Creates system rows that are missing; see the rules at the top of this file. */
 class SystemRows {
   private readonly differences: string[] = [];
-  private readonly customProductIds = new Set<string>();
   constructor(private readonly tx: Prisma.TransactionClient) {}
 
   async product(data: Prisma.CardProductUncheckedCreateInput): Promise<CardProduct> {
     const [match] = await this.tx.$queryRaw<{ id: string }[]>`
-      SELECT id FROM "CardProduct" WHERE "bankKey" = resolve_bank_key(${data.bank}) AND "nameKey" = product_name_key(${data.name})`;
-    if (!match) return this.tx.cardProduct.create({ data });
-    const existing = await this.tx.cardProduct.findUniqueOrThrow({ where: { id: match.id } });
-    if (existing.ownerId) {
-      this.customProductIds.add(existing.id);
-      // eslint-disable-next-line no-console
-      console.warn(`Skipped ${data.bank} ${data.name}: it was added in the app`);
-    }
-    return existing;
+      SELECT id FROM "CardProduct" WHERE "ownerId" IS NULL AND "bankKey" = resolve_bank_key(${data.bank}) AND "nameKey" = product_name_key(${data.name})`;
+    return match ? this.tx.cardProduct.findUniqueOrThrow({ where: { id: match.id } }) : this.tx.cardProduct.create({ data });
   }
 
   rule(id: string, data: Omit<Prisma.RewardRuleUncheckedCreateInput, 'id'>): Promise<RewardRule> {
@@ -90,8 +83,6 @@ class SystemRows {
     create: () => Promise<T>,
     end?: (validTo: Date) => Promise<T>,
   ): Promise<T> {
-    // Nothing of a custom product is read or written; the row only has to satisfy the code below.
-    if (this.customProductIds.has(data.productId)) return { ...data, id: `skipped-${label}` } as unknown as T;
     const existing = await find();
     if (!existing) return create();
     const wanted = data as Row;

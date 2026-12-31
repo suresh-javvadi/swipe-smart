@@ -90,48 +90,48 @@ describe('TransactionsService', () => {
   });
 
   describe('lockCards / lockOffer / lockPurchase', () => {
-    it('lockCards dedupes and sorts ids, locking the cards and then any limit they share', async () => {
+    it('lockCards dedupes and sorts ids, locking only the user\'s own cards and then any limit they share', async () => {
       const tx: any = { $queryRaw: jest.fn().mockResolvedValue([]) };
 
-      await service.lockCards(tx, ['card-2', 'card-1', 'card-2']);
+      await service.lockCards(tx, ['card-2', 'card-1', 'card-2'], 'user-1');
 
       expect(tx.$queryRaw).toHaveBeenCalledTimes(2);
       const tables = ['FROM "Card"', 'FROM "SharedLimit"'];
       tx.$queryRaw.mock.calls.forEach(([strings, ...values]: [string[], ...unknown[]], i: number) => {
         expect(strings.join('?')).toContain(`SELECT id ${tables[i]}`);
         expect(strings.join('?')).toContain('FOR UPDATE');
-        expect(values).toEqual([['card-1', 'card-2']]);
+        expect(values).toEqual([['card-1', 'card-2'], 'user-1']);
       });
     });
 
     it('lockCards makes no query at all for an empty list', async () => {
       const tx: any = { $queryRaw: jest.fn() };
 
-      await service.lockCards(tx, []);
+      await service.lockCards(tx, [], 'user-1');
 
       expect(tx.$queryRaw).not.toHaveBeenCalled();
     });
 
-    it('lockOffer locks the given offer id', async () => {
+    it('lockOffer locks the offer only if one of the user\'s cards can use it', async () => {
       const tx: any = { $queryRaw: jest.fn().mockResolvedValue([]) };
 
-      await service.lockOffer(tx, 'offer-1');
+      await service.lockOffer(tx, 'offer-1', 'user-1');
 
       expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
       const [strings, ...values] = tx.$queryRaw.mock.calls[0];
       expect(strings.join('?')).toContain('FOR UPDATE');
-      expect(values).toEqual(['offer-1']);
+      expect(values).toEqual(['offer-1', 'user-1']);
     });
 
-    it('lockPurchase locks the given purchase id', async () => {
+    it('lockPurchase locks the purchase only if it is the user\'s', async () => {
       const tx: any = { $queryRaw: jest.fn().mockResolvedValue([]) };
 
-      await service.lockPurchase(tx, 'purchase-1');
+      await service.lockPurchase(tx, 'purchase-1', 'user-1');
 
       expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
       const [strings, ...values] = tx.$queryRaw.mock.calls[0];
       expect(strings.join('?')).toContain('FOR UPDATE');
-      expect(values).toEqual(['purchase-1']);
+      expect(values).toEqual(['purchase-1', 'user-1']);
     });
 
     it('lockTransaction locks the given transaction id', async () => {
@@ -268,7 +268,13 @@ describe('TransactionsService', () => {
         }),
       );
       expect(prisma.offerRedemption.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { offerId: { in: ['offer-1'] }, purchaseId: { not: 'purchase-9' } } }),
+        expect.objectContaining({
+          where: {
+            offerId: { in: ['offer-1'] },
+            purchase: { transactions: { some: { card: { userId: card().userId } } } },
+            purchaseId: { not: 'purchase-9' },
+          },
+        }),
       );
     });
 

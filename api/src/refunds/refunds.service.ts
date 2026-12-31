@@ -61,7 +61,7 @@ export class RefundsService {
       // concurrent refund and a concurrent purchase edit/delete always
       // serialize the same way and never deadlock. See
       // TransactionsService.lockTransaction's doc.
-      await this.transactions.lockPurchase(tx, initial.purchaseId);
+      await this.transactions.lockPurchase(tx, initial.purchaseId, userId);
       await this.transactions.lockTransaction(tx, dto.transactionId);
 
       // Re-read inside the locks: the purchase or this very leg may have

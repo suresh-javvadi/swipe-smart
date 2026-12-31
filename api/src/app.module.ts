@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
+import { AuthModule } from './auth/auth.module';
 import { CardsModule } from './cards/cards.module';
 import { CatalogueModule } from './catalogue/catalogue.module';
 import { HealthController } from './health/health.controller';
@@ -14,6 +15,7 @@ import { CurrentUserModule } from './users/current-user.module';
     ConfigModule.forRoot({ isGlobal: true }),
     PrismaModule,
     CurrentUserModule,
+    AuthModule,
     CardsModule,
     PurchasesModule,
     RefundsModule,

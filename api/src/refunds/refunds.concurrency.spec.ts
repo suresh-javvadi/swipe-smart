@@ -115,7 +115,7 @@ describe('RefundsService -- concurrency (real PostgreSQL, throwaway database)', 
     const transactionsB = new TransactionsService(clientB as unknown as PrismaService);
     const deleteAttempt = async () =>
       clientB.$transaction(async (innerTx) => {
-        await transactionsB.lockPurchase(innerTx, purchase.id);
+        await transactionsB.lockPurchase(innerTx, purchase.id, userId);
         const refundCount = await innerTx.refund.count({ where: { transaction: { purchaseId: purchase.id } } });
         if (refundCount > 0) throw new Error('CONFLICT: purchase already has a refund recorded');
         await innerTx.transaction.deleteMany({ where: { purchaseId: purchase.id } });

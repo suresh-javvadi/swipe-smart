@@ -92,7 +92,7 @@ export class CardsService {
       let sharedLimitId: string | null = null;
       if (withCardId) {
         await this.assertOwnedPartner(tx, withCardId, userId);
-        await this.transactions.lockCards(tx, [withCardId]);
+        await this.transactions.lockCards(tx, [withCardId], userId);
         sharedLimitId = await this.joinableSharedLimit(tx, withCardId, userId, await this.bankKeyOf(tx, dto.bank));
       }
       const created = await tx.card.create({
@@ -415,7 +415,7 @@ export class CardsService {
    */
   private async lockOwnedCard(tx: Prisma.TransactionClient, id: string, userId: string, alsoLockId?: string): Promise<Card> {
     if (!(await tx.card.findFirst({ where: { id, userId } }))) throw new NotFoundException('Card not found');
-    await this.transactions.lockCards(tx, alsoLockId ? [id, alsoLockId] : [id]);
+    await this.transactions.lockCards(tx, alsoLockId ? [id, alsoLockId] : [id], userId);
     const card = await tx.card.findFirst({ where: { id, userId } });
     if (!card) throw new NotFoundException('Card not found');
     return card;

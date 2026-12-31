@@ -130,9 +130,9 @@ export class PurchasesService {
 
     return this.runLocked(async (tx) => {
       const cardIds = dto.legs.map((leg) => leg.cardId);
-      await this.transactions.lockCards(tx, cardIds);
-      await this.transactions.lockCatalogue(tx, cardIds);
-      if (dto.offerId) await this.transactions.lockOffer(tx, dto.offerId);
+      await this.transactions.lockCards(tx, cardIds, userId);
+      await this.transactions.lockCatalogue(tx, cardIds, userId);
+      if (dto.offerId) await this.transactions.lockOffer(tx, dto.offerId, userId);
 
       const cardsById = await this.loadAndValidateCards(tx, dto, userId);
 
@@ -178,7 +178,7 @@ export class PurchasesService {
       // Lock the Purchase itself first (fixed global order: Purchase,
       // then Cards, then Offer) so a concurrent edit/delete of this same
       // purchase can never deadlock against this one.
-      await this.transactions.lockPurchase(tx, id);
+      await this.transactions.lockPurchase(tx, id, userId);
 
       const existing = await tx.purchase.findFirst({ where: { id, transactions: { some: { card: { userId } } } } });
       if (!existing) throw new NotFoundException('Purchase not found');
@@ -188,9 +188,9 @@ export class PurchasesService {
       }
 
       const cardIds = dto.legs.map((leg) => leg.cardId);
-      await this.transactions.lockCards(tx, cardIds);
-      await this.transactions.lockCatalogue(tx, cardIds);
-      if (dto.offerId) await this.transactions.lockOffer(tx, dto.offerId);
+      await this.transactions.lockCards(tx, cardIds, userId);
+      await this.transactions.lockCatalogue(tx, cardIds, userId);
+      if (dto.offerId) await this.transactions.lockOffer(tx, dto.offerId, userId);
 
       const cardsById = await this.loadAndValidateCards(tx, dto, userId, id);
 
@@ -220,7 +220,7 @@ export class PurchasesService {
     const userId = await this.currentUser.getCurrentUserId();
 
     await this.runLocked(async (tx) => {
-      await this.transactions.lockPurchase(tx, id);
+      await this.transactions.lockPurchase(tx, id, userId);
 
       const existing = await tx.purchase.findFirst({ where: { id, transactions: { some: { card: { userId } } } } });
       if (!existing) throw new NotFoundException('Purchase not found');

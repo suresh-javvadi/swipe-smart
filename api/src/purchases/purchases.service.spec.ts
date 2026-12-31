@@ -339,8 +339,8 @@ describe('PurchasesService', () => {
         offerId: 'offer-1',
       });
 
-      expect(transactions.lockCards).toHaveBeenCalledWith(expect.anything(), ['card-2', 'card-1']);
-      expect(transactions.lockOffer).toHaveBeenCalledWith(expect.anything(), 'offer-1');
+      expect(transactions.lockCards).toHaveBeenCalledWith(expect.anything(), ['card-2', 'card-1'], USER_ID);
+      expect(transactions.lockOffer).toHaveBeenCalledWith(expect.anything(), 'offer-1', USER_ID);
       expect(callOrder).toEqual(['lockCards:card-2,card-1', 'lockOffer:offer-1', 'card.findMany']);
     });
 
@@ -356,7 +356,7 @@ describe('PurchasesService', () => {
 
       await service.create(basePurchaseDto);
 
-      expect(transactions.lockCards).toHaveBeenCalledWith(expect.anything(), ['card-1']);
+      expect(transactions.lockCards).toHaveBeenCalledWith(expect.anything(), ['card-1'], USER_ID);
       expect(transactions.lockOffer).not.toHaveBeenCalled();
     });
   });
@@ -571,7 +571,7 @@ describe('PurchasesService', () => {
 
       await service.remove('purchase-1');
 
-      expect(transactions.lockPurchase).toHaveBeenCalledWith(expect.anything(), 'purchase-1');
+      expect(transactions.lockPurchase).toHaveBeenCalledWith(expect.anything(), 'purchase-1', USER_ID);
       expect(callOrder).toEqual(['lockPurchase', 'purchaseHasRefunds', 'delete']);
     });
 

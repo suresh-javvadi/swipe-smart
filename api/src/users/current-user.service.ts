@@ -1,26 +1,19 @@
-import { Injectable } from '@nestjs/common';
-import { PrismaService } from '../prisma/prisma.service';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { Injectable, UnauthorizedException } from '@nestjs/common';
+
+/** Holds the logged-in user's id for the length of one request. Filled only from a verified session (see auth/). */
+export const requestUser = new AsyncLocalStorage<{ userId: string }>();
 
 /**
- * Stand-in for an auth-derived "current user" until Phase 1's "Login
- * (last)" milestone exists (see CLAUDE.md). SwipeSmart is single-user
- * pre-login: exactly one User row is ensured to exist, and every
- * ownership check in every module uses its id as if it had come from an
- * authenticated session. When real login is built, only this service's
- * body changes (read the session/JWT instead) -- every call site that
- * does `await this.currentUser.getCurrentUserId()` stays the same.
+ * The one place services get "who is asking" from. The id comes from the
+ * session that AuthGuard verified, never from anything the client sent, and
+ * there is no fallback user: outside a logged-in request this refuses.
  */
 @Injectable()
 export class CurrentUserService {
-  private cachedUserId: string | null = null;
-
-  constructor(private readonly prisma: PrismaService) {}
-
   async getCurrentUserId(): Promise<string> {
-    if (this.cachedUserId) return this.cachedUserId;
-    const existing = await this.prisma.user.findFirst({ orderBy: { createdAt: 'asc' } });
-    const user = existing ?? (await this.prisma.user.create({ data: { email: 'owner@swipesmart.local' } }));
-    this.cachedUserId = user.id;
-    return this.cachedUserId;
+    const user = requestUser.getStore();
+    if (!user) throw new UnauthorizedException('Please log in');
+    return user.userId;
   }
 }

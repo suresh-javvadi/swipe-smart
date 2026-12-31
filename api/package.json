@@ -15,7 +15,9 @@
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "prisma:deploy": "prisma migrate deploy",
-    "seed": "ts-node prisma/seed.ts"
+    "seed": "ts-node prisma/seed.ts",
+    "claim-owner": "ts-node scripts/claim-owner.ts",
+    "reset-password": "ts-node scripts/reset-password.ts"
   },
   "dependencies": {
     "@nestjs/common": "^11.2.15",

@@ -69,6 +69,32 @@ model User {
   sharedLimits           SharedLimit[]
   cardProducts           CardProduct[]
   catalogueChanges       CatalogueChange[]
+  sessions               Session[]
+  ownerSetup             OwnerSetup?
+}
+
+// One logged-in browser. Only a SHA-256 hash of its token is stored, and
+// deleting the row ends the session.
+model Session {
+  id         String   @id @default(uuid())
+  tokenHash  String   @unique
+  userId     String
+  createdAt  DateTime @default(now())
+  lastUsedAt DateTime @default(now())
+  expiresAt  DateTime
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+// The user who held all data before login existed, until its owner claims it
+// (see AuthService.claimOwner). At most one row (CHECK id = 1), and a database
+// trigger refuses any change once claimedAt is set. No row: nothing to claim.
+model OwnerSetup {
+  id        Int       @id @default(1)
+  userId    String    @unique
+  claimedAt DateTime?
+  user      User      @relation(fields: [userId], references: [id], onDelete: Restrict)
 }
 
 // One credit limit used together by several cards of one user and one bank.
@@ -269,8 +295,10 @@ model CardProduct {
   pointValues    PointValue[]
   cards          Card[]
 
-  @@unique([bank, name])
-  @@unique([bankKey, nameKey])
+  // Per user. NULL owners never collide, so built-in products are kept unique
+  // by a second, partial index that Prisma cannot express (see the
+  // 20261230230000_login_and_ownership migration).
+  @@unique([ownerId, bankKey, nameKey])
 }
 
 model Category {

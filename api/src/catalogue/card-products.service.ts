@@ -103,6 +103,7 @@ export class CardProductsService {
 
     return this.refusingDuplicates(() =>
       runLocked(this.prisma, async (tx) => {
+        await this.assertNotBuiltIn(tx, dto.bank, dto.name);
         const product = await tx.cardProduct.create({
           data: {
             ownerId: userId,
@@ -146,6 +147,7 @@ export class CardProductsService {
             ...(dto.description !== undefined && { description: dto.description?.trim() || null }),
           },
         });
+        if (after.bankKey !== before.bankKey || after.nameKey !== before.nameKey) await this.assertNotBuiltIn(tx, dto.bank, dto.name);
         await this.record(tx, id, userId, 'PRODUCT', id, 'UPDATED', this.productFields(before), this.productFields(after));
       }),
     );
@@ -349,6 +351,13 @@ export class CardProductsService {
       await write(tx, product, userId);
       return this.view(tx, id, userId);
     });
+  }
+
+  /** The database only keeps names unique within one user's own products; a copy of a built-in one is refused here. */
+  private async assertNotBuiltIn(tx: Prisma.TransactionClient, bank: string, name: string): Promise<void> {
+    const [match] = await tx.$queryRaw<{ id: string }[]>`
+      SELECT id FROM "CardProduct" WHERE "ownerId" IS NULL AND "bankKey" = resolve_bank_key(${bank}) AND "nameKey" = product_name_key(${name})`;
+    if (match) throw new ConflictException('This bank already has a card product with that name');
   }
 
   private async refusingDuplicates<T>(write: () => Promise<T>): Promise<T> {
