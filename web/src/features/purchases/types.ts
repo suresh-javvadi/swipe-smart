@@ -93,6 +93,20 @@ export interface RecommendationResult {
   splitSuggestion: SplitAllocation[] | null;
   otherShops: ShopOffer[];
   blockedOffers: BlockedOffer[];
+  /** By card id. Empty for a past purchase. */
+  repayments: Record<string, RepaymentPeriod>;
+  /** Every card tied for the top; empty when none can pay. */
+  bestCardIds: string[];
+  longestRepaymentCardIds: string[];
+}
+
+// Mirrors packages/rules-engine/src/billing.ts.
+export interface RepaymentPeriod {
+  statementDate: string;
+  dueDate: string;
+  days: number;
+  /** Set on a billing day only. */
+  ifBoughtNextDay: { dueDate: string; days: number } | null;
 }
 
 export interface ShopOffer extends RankedRecommendation {

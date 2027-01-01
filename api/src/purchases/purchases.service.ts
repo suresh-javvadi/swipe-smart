@@ -1,5 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import {
+  bestCardIds,
   betterOffersElsewhere,
   calculateDiscount,
   capRemaining,
@@ -8,14 +9,17 @@ import {
   estimatedValuePaise,
   evaluateCard,
   isOfferEligible,
+  longestRepaymentCardIds,
   offerBlocker,
   rankCards,
+  repaymentPeriod,
   selectRule,
   suggestSplit,
   toIsoDate,
   type CardEvaluationInput,
   type CardRecommendation,
   type OfferBlocker,
+  type RepaymentPeriod,
   type ShopOffer,
 } from '@swipe-smart/rules-engine';
 import type { Card } from '../generated/prisma/client';
@@ -40,6 +44,12 @@ export interface RecommendationResult {
   otherShops: (ShopOffer & { merchantName: string; cardName: string; bank: string })[];
   /** Offers running now that this purchase can't use, and why. */
   blockedOffers: BlockedOffer[];
+  /** When each card's bill for this purchase is due, by card id. Empty for a past purchase. */
+  repayments: Record<string, RepaymentPeriod>;
+  /** Every card tied for the most savings and, among those, the most days to repay. */
+  bestCardIds: string[];
+  /** Informational only: the cards that can pay this and give the most days to repay it. */
+  longestRepaymentCardIds: string[];
 }
 
 export interface BlockedOffer {
@@ -51,6 +61,11 @@ export interface BlockedOffer {
 }
 
 const MAX_OTHER_SHOPS = 3;
+
+/** Today where the cards are used, whatever time zone the server runs in. */
+function todayInIndia(): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+}
 
 // How long a write transaction will wait to acquire a Card/Offer/Purchase
 // row lock before giving up (see CLAUDE.md's concurrency note). Kept well
@@ -86,13 +101,16 @@ export class PurchasesService {
   }
 
   private async rankAllCards(tx: Prisma.TransactionClient, dto: RecommendPurchaseDto, userId: string): Promise<RecommendationResult> {
-    const cards = await tx.card.findMany({ where: { userId, archivedAt: null } });
+    // By name, so equally good cards are listed in a predictable order.
+    const cards = await tx.card.findMany({ where: { userId, archivedAt: null }, orderBy: [{ name: 'asc' }, { id: 'asc' }] });
     const ctx = { merchantId: dto.merchantId ?? null, categoryId: dto.categoryId, channel: dto.channel, date: dto.date };
 
     const pointValuePaiseByCardId: Record<string, number> = {};
     const availableCreditByCardId: Record<string, number> = {};
     const recommendations: RankedRecommendation[] = [];
     const evalInputs: CardEvaluationInput[] = [];
+    const isPastPurchase = dto.date < todayInIndia();
+    const repayments: Record<string, RepaymentPeriod> = {};
 
     for (const card of cards) {
       // Audit finding H1: never recommend (or include in a split) a card
@@ -117,6 +135,7 @@ export class PurchasesService {
         continue;
       }
 
+      if (!isPastPurchase) repayments[card.id] = repaymentPeriod(card, dto.date);
       const evalInput = await this.transactions.buildCardEvaluationInput(card, dto.date, { excludePurchaseId: dto.excludePurchaseId }, tx);
       evalInputs.push(evalInput);
       availableCreditByCardId[card.id] = evalInput.availableCreditPaise;
@@ -132,7 +151,8 @@ export class PurchasesService {
       });
     }
 
-    const ranked = rankCards(recommendations, pointValuePaiseByCardId) as RankedRecommendation[];
+    const repaymentDays = Object.fromEntries(Object.entries(repayments).map(([cardId, { days }]) => [cardId, days]));
+    const ranked = rankCards(recommendations, pointValuePaiseByCardId, repaymentDays) as RankedRecommendation[];
 
     let splitSuggestion: { cardId: string; amountPaise: number }[] | null = null;
     if (!ranked[0]?.canAfford) {
@@ -161,6 +181,7 @@ export class PurchasesService {
       shops.map((shop) => shop.id),
       ranked[0]?.estimatedValuePaise ?? 0,
       pointValuePaiseByCardId,
+      repaymentDays,
     )
       .slice(0, MAX_OTHER_SHOPS)
       .map((option) => {
@@ -181,7 +202,15 @@ export class PurchasesService {
       }),
     );
 
-    return { recommendations: ranked, splitSuggestion, otherShops, blockedOffers };
+    return {
+      recommendations: ranked,
+      splitSuggestion,
+      otherShops,
+      blockedOffers,
+      repayments,
+      bestCardIds: bestCardIds(ranked, pointValuePaiseByCardId, repaymentDays),
+      longestRepaymentCardIds: longestRepaymentCardIds(ranked, repaymentDays),
+    };
   }
 
   async create(dto: UpsertPurchaseDto) {

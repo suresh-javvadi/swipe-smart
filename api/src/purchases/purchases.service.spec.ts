@@ -681,5 +681,85 @@ describe('PurchasesService', () => {
       const eligible = result.recommendations.find((r) => r.cardId === 'eligible')!;
       expect(eligible.canAfford).toBe(true);
     });
+
+    describe('repayment days', () => {
+      const today = '2027-01-08';
+      beforeEach(() => void jest.useFakeTimers({ now: new Date(`${today}T06:00:00.000Z`) }));
+      afterEach(() => void jest.useRealTimers());
+      const input = { ...recommendDto, date: today };
+      // Cards as [id, billingDay, dueDay, paise of cashback per Rs 100, credit]
+      const given = (...cards: [string, number, number, number, number?][]) => {
+        prisma.card.findMany.mockResolvedValue(cards.map(([id, billingDay, dueDay]) => card({ id, name: id, billingDay, dueDay })));
+        (transactions.buildCardEvaluationInput as jest.Mock).mockImplementation((c: { id: string }) => {
+          const [, , , cashbackBps, credit] = cards.find(([id]) => id === c.id)!;
+          return { ...emptyEvalInput(c.id, credit), rules: [rewardRule({ rewardType: 'CASHBACK', points: 0, afterCapPoints: 0, cashbackBps })] };
+        });
+      };
+
+      it('uses each card\'s own billing and due day, and keeps Best Card and Longest Repayment separate', async () => {
+        given(['saves-most', 21, 10, 600], ['longest', 7, 27, 100]);
+        const result = await service.recommend(input);
+        expect(result.recommendations.map((r) => r.cardId)).toEqual(['saves-most', 'longest']);
+        expect(result.bestCardIds).toEqual(['saves-most']);
+        expect(result.repayments).toMatchObject({ 'saves-most': { dueDate: '2027-02-10', days: 33 }, longest: { dueDate: '2027-02-27', days: 50 } });
+        expect(result.longestRepaymentCardIds).toEqual(['longest']);
+      });
+
+      it('lets one card be both', async () => {
+        given(['other', 21, 10, 100], ['both', 7, 27, 600]);
+        const result = await service.recommend(input);
+        expect(result.bestCardIds).toEqual(['both']);
+        expect(result.longestRepaymentCardIds).toEqual(['both']);
+      });
+
+      it('breaks an exact tie in savings by days, and marks every card tied for the longest', async () => {
+        given(['short', 21, 10, 100], ['long-1', 7, 27, 100], ['long-2', 7, 27, 50]);
+        const result = await service.recommend(input);
+        expect(result.recommendations.map((r) => r.cardId)).toEqual(['long-1', 'short', 'long-2']);
+        expect(result.bestCardIds).toEqual(['long-1']);
+        expect(result.longestRepaymentCardIds).toEqual(['long-1', 'long-2']);
+      });
+
+      it('makes every card tied on savings and days the best, whatever order the database returns', async () => {
+        const tied: Parameters<typeof given> = [['a', 21, 10, 600], ['b', 21, 10, 600], ['longest', 7, 27, 100]];
+        for (const cards of [tied, [...tied].reverse()]) {
+          given(...cards);
+          const result = await service.recommend(input);
+          expect([...result.bestCardIds].sort()).toEqual(['a', 'b']);
+          expect(result.longestRepaymentCardIds).toEqual(['longest']);
+          expect(result.recommendations.map((r) => r.estimatedValuePaise)).toEqual([3600, 3600, 600]); // 6%, 6% and 1% of Rs 600
+        }
+        expect(prisma.card.findMany.mock.calls[0][0].orderBy).toEqual([{ name: 'asc' }, { id: 'asc' }]);
+      });
+
+      it('leaves a card without enough credit out of the comparison', async () => {
+        given(['broke', 7, 27, 600, 10], ['ok', 21, 10, 100]);
+        expect((await service.recommend(input)).longestRepaymentCardIds).toEqual(['ok']);
+      });
+
+      it('gives each leg of a split its own days, and marks none when no card can pay it all', async () => {
+        given(['a', 21, 10, 100, 40000], ['b', 7, 27, 100, 40000]);
+        const result = await service.recommend(input);
+        expect(result.splitSuggestion!.map((leg) => [leg.cardId, result.repayments[leg.cardId].days])).toEqual([['a', 33], ['b', 50]]);
+        expect(result.longestRepaymentCardIds).toEqual([]);
+        expect(result.bestCardIds).toEqual([]);
+      });
+
+      it('gives nothing for a past purchase, new or edited, and ranks it as before', async () => {
+        given(['short', 21, 10, 100], ['long', 7, 27, 100]);
+        for (const excludePurchaseId of [undefined, 'purchase-1']) {
+          const result = await service.recommend({ ...input, date: '2027-01-07', excludePurchaseId });
+          expect(result).toMatchObject({ repayments: {}, longestRepaymentCardIds: [], bestCardIds: ['short', 'long'] });
+          expect(result.recommendations.map((r) => r.cardId)).toEqual(['short', 'long']);
+        }
+      });
+
+      it('goes by the date in India, not the server\'s', async () => {
+        given(['card', 7, 27, 100]);
+        jest.setSystemTime(new Date('2027-01-07T19:00:00.000Z')); // 00:30 on the 8th in India
+        expect((await service.recommend({ ...input, date: '2027-01-07' })).repayments).toEqual({});
+        expect((await service.recommend(input)).repayments.card.days).toBe(50);
+      });
+    });
   });
 });

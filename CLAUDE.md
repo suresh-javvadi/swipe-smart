@@ -763,8 +763,23 @@ At the end of each session, update "Progress" and record any new decision in thi
     category together. Discounts are whole percents.
   - Not rechecked against bank terms: SBI SimplyCLICK, Yes Bank PaisaSave.
   - Tests: rules-engine 139, api 182, real-PostgreSQL 122.
-- Next: recommendation improvements still open: split payments that maximise rewards, tie-breaks
-  (usage warning, then later due date), "better than your next card" in the reason
+- Done (1 Jan 2027): **repayment days in recommendations** --
+  - `repaymentPeriod()` (`billing.ts`): the next statement on or after the purchase, then the first due
+    date after that statement. Not the card's next due date, which can belong to an older bill.
+  - A billing-day purchase counts on that day's bill (the shorter period), as STATEMENT_CYCLE caps do.
+    `ifBoughtNextDay` says what waiting a day gives, only when it gives more.
+  - "Best Card" (most savings) and "Longest Repayment" (most days, every tied card) are independent.
+    Days only order cards whose savings are exactly equal, and never change a value. Cards equal on both
+    are all Best Card (`bestCardIds`) and are listed by name, never in database order.
+  - `recommend` returns `repayments` for every open card, so split legs have their own days. It is empty
+    for a past purchase (before today in India, whatever the server's time zone).
+  - In a split (suggested or the user's own) every card tied for the most days gets "Longest Repayment".
+    The "I need more days to repay" switch only reorders the list, most days first; Best Card stays the
+    same. It is off by default and not remembered. Both are web only (`Repayment.tsx`), and hidden for past purchases.
+  - The purchase form's "today" is now the browser's date; it was UTC, a day behind until 5:30 am in India.
+  - Tests: rules-engine 166, api 190, real-PostgreSQL 122.
+- Next: recommendation improvements still open: split payments that maximise rewards, a usage-warning
+  tie-break, "better than your next card" in the reason
 - Open questions: none
 
 ## Local dev environment

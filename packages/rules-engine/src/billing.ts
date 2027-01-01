@@ -52,3 +52,38 @@ function splitDate(date: IsoDate): [number, number, number] {
   const [y, m, d] = date.split('-').map(Number);
   return [y, m - 1, d];
 }
+
+function dayAfter(date: IsoDate): IsoDate {
+  const [y, monthIndex0, d] = splitDate(date);
+  return toIsoDateFromParts(y, monthIndex0, d + 1);
+}
+
+/** The bill a purchase ends up on, and when that bill has to be paid. */
+export interface RepaymentPeriod {
+  statementDate: IsoDate;
+  dueDate: IsoDate;
+  /** From the purchase date to the due date. */
+  days: number;
+  /** Set on a billing day only, when one day later gives more time: what the next bill would allow. */
+  ifBoughtNextDay: { dueDate: IsoDate; days: number } | null;
+}
+
+/**
+ * How long a purchase can go unpaid: the next statement on or after the
+ * purchase, then the first due date after that statement. Not the card's next
+ * due date, which may belong to an earlier bill.
+ *
+ * A purchase on the billing day may be posted to either bill. It counts
+ * towards that day's bill, the shorter of the two, which is also how
+ * STATEMENT_CYCLE reward caps count it (see caps.ts).
+ */
+export function repaymentPeriod(card: { billingDay: number; dueDay: number }, purchaseDate: IsoDate): RepaymentPeriod {
+  const statementDate = nextDueDate(card.billingDay, purchaseDate);
+  const dueDate = nextDueDate(card.dueDay, dayAfter(statementDate));
+  let ifBoughtNextDay: RepaymentPeriod['ifBoughtNextDay'] = null;
+  if (statementDate === purchaseDate) {
+    const later = repaymentPeriod(card, dayAfter(purchaseDate));
+    if (later.dueDate > dueDate) ifBoughtNextDay = { dueDate: later.dueDate, days: later.days };
+  }
+  return { statementDate, dueDate, days: daysUntilDue(purchaseDate, dueDate), ifBoughtNextDay };
+}

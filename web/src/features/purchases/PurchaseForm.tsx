@@ -2,6 +2,7 @@ import { skipToken } from "@reduxjs/toolkit/query";
 import { useEffect, useMemo, useState } from "react";
 import { CheckIcon, SparkleIcon } from "../../components/icons";
 import {
+  Badge,
   BankAvatar,
   Button,
   Checkbox,
@@ -20,6 +21,7 @@ import {
   paiseToRupeesString,
   rupeesStringToPaise,
 } from "../cards/money";
+import { today } from "../catalogue/values";
 import { BlockedOffers, OtherShops } from "./OfferHints";
 import {
   useCreateCategoryMutation,
@@ -28,6 +30,12 @@ import {
   useListMerchantsQuery,
   useRecommendPurchaseQuery,
 } from "./purchasesApi";
+import {
+  byMostDays,
+  longestInSplit,
+  RepaymentDays,
+  RepaymentDisclaimer,
+} from "./Repayment";
 import type {
   Channel,
   Purchase,
@@ -52,10 +60,6 @@ interface FieldErrors {
   totalAmount?: string;
   cards?: string;
   split?: string;
-}
-
-function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
 }
 
 /** Strips anything but digits and a single decimal point, typed character by character. */
@@ -101,7 +105,8 @@ export function PurchaseForm({
   const [merchantId, setMerchantId] = useState(initial?.merchantId ?? "");
   const [categoryId, setCategoryId] = useState(initial?.categoryId ?? "");
   const [channel, setChannel] = useState<Channel>(initial?.channel ?? "ONLINE");
-  const [date, setDate] = useState(initial?.date ?? todayIso());
+  const [editedDate, setDate] = useState(initial?.date ?? "");
+  const date = initial ? editedDate : today(); // stays today if the form is left open overnight
   const [totalAmount, setTotalAmount] = useState(
     // The price before the offer; the purchase itself stores what was paid.
     initial
@@ -161,13 +166,28 @@ export function PurchaseForm({
     refetch: checkAgain,
   } = useRecommendPurchaseQuery(isChecked ? checkedDetails : skipToken, FRESH);
 
+  // Only changes the order of the list, never which card is Best Card.
+  const [wantsMoreDays, setWantsMoreDays] = useState(false);
+  const canSortByDays =
+    !!recommendation &&
+    recommendation.recommendations.filter(
+      (r) => r.canAfford && recommendation.repayments[r.cardId],
+    ).length > 1;
+  const sortedByDays = wantsMoreDays && canSortByDays;
+  const suggestedLongest = longestInSplit(
+    recommendation?.splitSuggestion?.map((a) => a.cardId) ?? [],
+    recommendation?.repayments ?? {},
+  );
+
   // Step 3: the offer a single chosen card has at this shop, found even if the
   // user never pressed "Check now", so its use is always recorded.
   const onlyCardId = selectedCardIds.length === 1 ? selectedCardIds[0] : null;
   const settledDetails = useSettled(details);
   const needsOfferCheck = !!onlyCardId && !!merchantId && !!details;
+  // The same answer holds each card's repayment days, for the legs of a split.
+  const needsSplitDays = selectedCardIds.length > 1 && !!details;
   const offerCheck = useRecommendPurchaseQuery(
-    needsOfferCheck && settledDetails === details ? details : skipToken,
+    (needsOfferCheck || needsSplitDays) && settledDetails === details ? details : skipToken,
     FRESH,
   );
   const checkingOffer =
@@ -180,6 +200,10 @@ export function PurchaseForm({
       : undefined;
   const appliedOffer = offerTicked ? cardOffer : undefined;
   const payablePaise = appliedOffer?.payablePaise ?? totalAmountPaise;
+  const splitRepayments = needsSplitDays
+    ? (offerCheck.currentData?.repayments ?? {})
+    : {};
+  const splitLongest = longestInSplit(selectedCardIds, splitRepayments);
   const offerLost = !!initial?.offer && !checkingOffer && !cardOffer;
 
   const legSumPaise = selectedCardIds.reduce(
@@ -404,7 +428,7 @@ export function PurchaseForm({
 
         {/* Editing an existing purchase may need its date corrected; a new
             one is always "today" -- the field only clutters that case, so
-            `date` stays defaulted to todayIso() without being shown. */}
+            `date` is always today() without being shown. */}
         {initial && (
           <Field label="Date" htmlFor="date" error={errors.date}>
             <Input
@@ -465,31 +489,53 @@ export function PurchaseForm({
           />
         )}
 
+        {canSortByDays && (
+          <CheckboxLabel className="self-start">
+            <Checkbox
+              checked={wantsMoreDays}
+              onChange={(e) => setWantsMoreDays(e.target.checked)}
+            />
+            <span>I need more days to repay</span>
+          </CheckboxLabel>
+        )}
+
         {recommendation && (
           <ul className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
-            {recommendation.recommendations.map(
-              (rec: RankedRecommendation, index: number) => {
-                const isBest = index === 0 && rec.canAfford;
+            {(sortedByDays
+              ? byMostDays(
+                  recommendation.recommendations,
+                  recommendation.repayments,
+                )
+              : recommendation.recommendations
+            ).map(
+              (rec: RankedRecommendation) => {
+                // Two separate facts: a card can be both, either or neither.
+                const isBest = recommendation.bestCardIds.includes(rec.cardId);
+                const isLongest =
+                  recommendation.longestRepaymentCardIds.includes(rec.cardId);
                 return (
                   <li
                     key={rec.cardId}
                     className={
                       isBest
-                        ? "relative overflow-hidden rounded-xl border-2 border-emerald-500 bg-emerald-50/60 p-4 shadow-sm lg:col-span-2"
+                        ? `rounded-xl border-2 border-emerald-500 bg-emerald-50/60 p-4 shadow-sm ${recommendation.bestCardIds.length === 1 && !sortedByDays ? "lg:col-span-2" : ""}`
                         : rec.canAfford
                           ? "rounded-xl border border-slate-200 bg-white p-4"
                           : "rounded-xl border border-slate-200 bg-slate-50 p-4 opacity-60"
                     }
                   >
-                    {isBest && (
-                      <span className="absolute right-0 top-0 rounded-bl-lg bg-emerald-500 px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wide text-white">
-                        Best pick
-                      </span>
+                    {(isBest || isLongest) && (
+                      <div className="mb-2 flex flex-wrap gap-1.5">
+                        {isBest && <Badge tone="success">Best Card</Badge>}
+                        {isLongest && (
+                          <Badge tone="info">Longest Repayment</Badge>
+                        )}
+                      </div>
                     )}
                     <div className="flex items-start gap-3">
                       <BankAvatar name={rec.bank} />
                       <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-baseline justify-between gap-1 pr-14">
+                        <div className="flex flex-wrap items-baseline justify-between gap-1">
                           <strong className="text-sm font-semibold text-slate-900">
                             {rec.cardName}
                           </strong>
@@ -529,6 +575,13 @@ export function PurchaseForm({
                           </span>
                         </div>
                         {rec.canAfford && (
+                          <div className="mt-2">
+                            <RepaymentDays
+                              repayment={recommendation.repayments[rec.cardId]}
+                            />
+                          </div>
+                        )}
+                        {rec.canAfford && (
                           <Button
                             type="button"
                             size="sm"
@@ -548,16 +601,25 @@ export function PurchaseForm({
             {recommendation.splitSuggestion && (
               <li className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-4 lg:col-span-2">
                 <p className="text-xs text-slate-600">
-                  No single card covers this. Suggested split:{" "}
-                  <span className="font-medium text-slate-800">
-                    {recommendation.splitSuggestion
-                      .map(
-                        (a) =>
-                          `${activeCards.find((c) => c.id === a.cardId)?.name ?? a.cardId} (${formatPaiseAsRupees(a.amountPaise)})`,
-                      )
-                      .join(" + ")}
-                  </span>
+                  No single card covers this. Suggested split:
                 </p>
+                <ul className="mt-1.5 flex flex-col gap-1.5">
+                  {recommendation.splitSuggestion.map((a) => (
+                    <li key={a.cardId}>
+                      <p className="text-xs font-medium text-slate-800">
+                        {activeCards.find((c) => c.id === a.cardId)?.name ??
+                          a.cardId}{" "}
+                        ({formatPaiseAsRupees(a.amountPaise)})
+                      </p>
+                      {suggestedLongest.includes(a.cardId) && (
+                        <Badge tone="info">Longest Repayment</Badge>
+                      )}
+                      <RepaymentDays
+                        repayment={recommendation.repayments[a.cardId]}
+                      />
+                    </li>
+                  ))}
+                </ul>
                 <Button
                   type="button"
                   size="sm"
@@ -573,6 +635,11 @@ export function PurchaseForm({
             )}
           </ul>
         )}
+
+        {recommendation &&
+          Object.keys(recommendation.repayments).length > 0 && (
+            <RepaymentDisclaimer />
+          )}
 
         {recommendation && (
           <>
@@ -688,17 +755,27 @@ export function PurchaseForm({
                   key={cardId}
                   className="flex items-center justify-between gap-3"
                 >
-                  <span className="text-sm text-slate-700">{card.name}</span>
-                  <Input
-                    className="w-32"
-                    inputMode="decimal"
-                    aria-label={`Amount on ${card.name}`}
-                    value={legAmounts[cardId] ?? ""}
-                    onChange={(e) => setLegAmount(cardId, e.target.value)}
-                  />
+                  <div className="min-w-0">
+                    <span className="text-sm text-slate-700">{card.name}</span>
+                    {splitLongest.includes(cardId) && (
+                      <div>
+                        <Badge tone="info">Longest Repayment</Badge>
+                      </div>
+                    )}
+                    <RepaymentDays repayment={splitRepayments[cardId]} />
+                  </div>
+                  <div className="w-28 shrink-0 sm:w-32">
+                    <Input
+                      inputMode="decimal"
+                      aria-label={`Amount on ${card.name}`}
+                      value={legAmounts[cardId] ?? ""}
+                      onChange={(e) => setLegAmount(cardId, e.target.value)}
+                    />
+                  </div>
                 </div>
               );
             })}
+            {Object.keys(splitRepayments).length > 0 && <RepaymentDisclaimer />}
           </div>
         )}
 

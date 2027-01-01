@@ -1,4 +1,4 @@
-import { betterOffersElsewhere, evaluateCard, rankCards, suggestSplit } from '../bestCard';
+import { bestCardIds, betterOffersElsewhere, evaluateCard, longestRepaymentCardIds, rankCards, suggestSplit } from '../bestCard';
 import type { CardEvaluationInput } from '../bestCard';
 import type { CapGroupInput, CardInput, OfferInput, PurchaseContext, RewardRuleInput } from '../types';
 
@@ -260,5 +260,65 @@ describe('suggestSplit', () => {
       30000,
     );
     expect(result).toEqual([{ cardId: 'ok', amountPaise: 30000 }]);
+  });
+});
+
+describe('repayment days', () => {
+  const rec = (cardId: string, cashbackPaise: number, canAfford = true) => ({
+    cardId, canAfford, pointsEarned: 0, cashbackPaise, discountPaise: 0, offer: null, payablePaise: 0, reason: '',
+  });
+  const order = (recs: ReturnType<typeof rec>[], days?: Record<string, number>) => rankCards(recs, {}, days).map((r) => r.cardId);
+
+  it('never beat savings, even by one paisa', () => {
+    expect(order([rec('long', 999), rec('short', 1000)], { long: 50, short: 1 })).toEqual(['short', 'long']);
+  });
+
+  it('break an exact tie in savings, however the savings are made up', () => {
+    const points = { ...rec('points', 0), pointsEarned: 40 }; // 40 x 25 paise
+    expect(rankCards([rec('cash', 1000), points], { points: 25 }, { cash: 20, points: 50 }).map((r) => r.cardId)).toEqual(['points', 'cash']);
+  });
+
+  it('leave the order alone when savings and days are equal, or days are unknown', () => {
+    expect(order([rec('a', 5), rec('b', 5)], { a: 30, b: 30 })).toEqual(['a', 'b']);
+    expect(order([rec('a', 5), rec('b', 5)])).toEqual(['a', 'b']);
+  });
+
+  it('never lift a card that cannot afford the purchase', () => {
+    expect(order([rec('broke', 0, false), rec('ok', 0)], { broke: 50, ok: 1 })).toEqual(['ok', 'broke']);
+  });
+
+  it('mark every affordable card tied for the longest, and only those', () => {
+    const recs = [rec('best', 900), rec('a', 5), rec('b', 1), rec('broke', 0, false)];
+    expect(longestRepaymentCardIds(recs, { best: 20, a: 44, b: 44, broke: 50 })).toEqual(['a', 'b']);
+    expect(longestRepaymentCardIds(recs, { best: 45, a: 44, b: 44, broke: 50 })).toEqual(['best']);
+    expect(longestRepaymentCardIds(recs, {})).toEqual([]);
+    expect(longestRepaymentCardIds([rec('broke', 0, false)], { broke: 50 })).toEqual([]);
+  });
+
+  it('make every card tied on savings and days the best, in any input order', () => {
+    const recs = [rec('a', 900), rec('b', 900), rec('c', 900), rec('fewer-days', 900), rec('less-saved', 899), rec('broke', 999, false)];
+    const days = { a: 40, b: 40, c: 40, 'fewer-days': 39, 'less-saved': 50, broke: 50 };
+    expect(bestCardIds(recs, {}, days)).toEqual(['a', 'b', 'c']);
+    expect(bestCardIds([...recs].reverse(), {}, days).sort()).toEqual(['a', 'b', 'c']);
+    expect(longestRepaymentCardIds(recs, days)).toEqual(['less-saved']); // independent of the best cards
+  });
+
+  it('make one card the best when days settle a tie, and none when none can pay', () => {
+    expect(bestCardIds([rec('a', 5), rec('b', 5)], {}, { a: 20, b: 21 })).toEqual(['b']);
+    expect(bestCardIds([rec('a', 5), rec('b', 5)])).toEqual(['a', 'b']); // days unknown
+    expect(bestCardIds([rec('broke', 5, false)], {}, { broke: 50 })).toEqual([]);
+    expect(bestCardIds([])).toEqual([]);
+  });
+
+  it('pick between cards with the same saving at another shop', () => {
+    const offer: OfferInput = {
+      id: 'o', productId: 'p1', merchantId: 'zomato', title: 'Rs 50 off', discountType: 'FLAT', discountValue: 5000, maxDiscountPaise: null,
+      minSpendPaise: 0, usesPerMonth: null, requiredPastSpendPaise: null, requiredPastMonths: null, validFrom: '2026-01-01', validTo: null,
+    };
+    const input = (id: string): CardEvaluationInput => ({ card: card(id), availableCreditPaise: 100_000_00, rules: [], capGroups: [], accruals: [], offers: [offer], redemptions: [] });
+    const best = (days: Record<string, number>) => betterOffersElsewhere([input('a'), input('b')], ctx, 50_000, ['zomato'], 0, {}, days)[0].cardId;
+    expect(best({ a: 20, b: 40 })).toBe('b');
+    expect(best({ a: 40, b: 20 })).toBe('a');
+    expect(best({})).toBe('a');
   });
 });
