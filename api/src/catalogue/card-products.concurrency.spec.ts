@@ -409,7 +409,7 @@ describe('Card catalogue management (real PostgreSQL, throwaway database)', () =
       const { id } = await newProduct();
       const { offers } = await s.products.addOffer(id, offerDto());
       const card = await newCard(id);
-      const used = await buy(card, 60_000, '2026-06-10', { merchantId: shop, offerId: offers[0].id });
+      const used = await buy(card, 50_000, '2026-06-10', { merchantId: shop, offerId: offers[0].id, orderValuePaise: 60_000 });
       expect(used.offer).toMatchObject({ discountPaise: 10_000 });
 
       const changed = await s.products.replaceOffer(id, offers[0].id, offerDto({ title: 'Rs 200 off', discountValue: 20_000, effectiveFrom: '2026-06-15' }));
@@ -418,12 +418,36 @@ describe('Card catalogue management (real PostgreSQL, throwaway database)', () =
 
       expect((await recommend(card, 60_000, '2026-06-20', { merchantId: shop })).discountPaise).toBe(0); // June's one use is gone
       expect((await recommend(card, 60_000, '2026-07-01', { merchantId: shop })).discountPaise).toBe(20_000);
-      await expect(buy(card, 60_000, '2026-06-20', { merchantId: shop, offerId: next.id })).rejects.toBeInstanceOf(BadRequestException);
+      await expect(buy(card, 40_000, '2026-06-20', { merchantId: shop, offerId: next.id, orderValuePaise: 60_000 })).rejects.toThrow('monthly uses');
       await expect(s.products.removeOffer(id, offers[0].id)).rejects.toBeInstanceOf(ConflictException);
 
       // A full refund gives the June use back, to the new version too.
-      await s.refunds.create({ transactionId: used.legs[0].id, amountPaise: 60_000, date: '2026-06-18' });
+      await s.refunds.create({ transactionId: used.legs[0].id, amountPaise: 50_000, date: '2026-06-18' });
       expect((await recommend(card, 60_000, '2026-06-20', { merchantId: shop })).discountPaise).toBe(20_000);
+    });
+
+    it('charges and rewards only what was paid, and keeps the offer through an edit', async () => {
+      const { id } = await newProduct();
+      await s.products.addRule(id, { kind: 'EARN', merchantId: shop, points: 10, perAmountPaise: 10_000, effectiveFrom: '2026-01-01' });
+      const { offers } = await s.products.addOffer(id, offerDto());
+      const card = await newCard(id);
+      const where = { merchantId: shop, offerId: offers[0].id, orderValuePaise: 60_000 };
+      const advice = await recommend(card, 60_000, '2026-06-10', { merchantId: shop });
+      expect(advice).toMatchObject({ pointsEarned: 50, payablePaise: 50_000, offer: { id: offers[0].id } });
+
+      await expect(buy(card, 60_000, '2026-06-10', where)).rejects.toThrow('amount paid should be 50000');
+      const saved = await buy(card, 50_000, '2026-06-10', where);
+      expect(saved).toMatchObject({ totalAmountPaise: 50_000, offer: { discountPaise: 10_000 }, legs: [{ amountPaise: 50_000, pointsEarned: advice.pointsEarned }] });
+      expect((await s.cards.findAll(false)).find((c) => c.id === card)?.outstandingPaise).toBe(50_000);
+
+      // The purchase being edited must not use up its own offer.
+      expect((await recommend(card, 80_000, '2026-06-10', { merchantId: shop })).offer).toBeNull();
+      expect((await recommend(card, 80_000, '2026-06-10', { merchantId: shop, excludePurchaseId: saved.id })).payablePaise).toBe(70_000);
+      const edited = await s.purchases.update(saved.id, {
+        ...where, categoryId: food, channel: 'ONLINE', date: '2026-06-10', orderValuePaise: 80_000, totalAmountPaise: 70_000, legs: [{ cardId: card, amountPaise: 70_000 }],
+      });
+      expect(edited.offer).toMatchObject({ discountPaise: 10_000 });
+      expect(await db.offerRedemption.count({ where: { offerId: offers[0].id } })).toBe(1);
     });
 
     it('ends, removes and validates offers', async () => {
@@ -505,9 +529,22 @@ describe('Card catalogue management (real PostgreSQL, throwaway database)', () =
       };
       const date = '2026-12-31';
 
-      expect(await recommend(card, 60_000, date, await at('Zomato'))).toMatchObject({ pointsEarned: 3, discountPaise: 12_000, estimatedValuePaise: 12_060 });
+      expect(await recommend(card, 60_000, date, await at('Zomato'))).toMatchObject({ pointsEarned: 2, discountPaise: 12_000, payablePaise: 48_000, estimatedValuePaise: 12_040 }); // points on Rs 480
       expect(await recommend(card, 49_800, date, await at('Zomato'))).toMatchObject({ pointsEarned: 2, discountPaise: 0 });
       expect(await recommend(card, 300_000, date, await at('Blinkit'))).toMatchObject({ discountPaise: 25_000 });
+
+      // A recharge saved under another shop, or movie tickets with no shop, still show the card offers.
+      const paytm = await db.merchant.create({ data: { name: `Paytm ${randomUUID()}`, defaultCategoryId: (await at('Paytm Recharge')).categoryId } });
+      const advice = async (amountPaise: number, where: object) => s.purchases.recommend({ categoryId: food, channel: 'ONLINE', date, amountPaise, ...where });
+      const recharge = await advice(86_912, { ...(await at('Paytm Recharge')), merchantId: paytm.id });
+      await db.merchant.delete({ where: { id: paytm.id } });
+      expect(recharge.recommendations[0]).toMatchObject({ discountPaise: 0 });
+      expect(recharge.otherShops).toMatchObject([{ merchantName: 'Paytm Recharge', cardId: card, discountPaise: 4_345, payablePaise: 82_567 }]);
+      const movies = await advice(50_000, await at(null, 'Movies & Entertainment'));
+      expect(movies.otherShops).toEqual([]);
+      expect(movies.blockedOffers).toMatchObject([{ merchantName: 'BookMyShow', blocker: { kind: 'PAST_SPEND', missingPaise: 2_500_000, months: 3 } }]);
+      await points(card, 2_500_000, '2026-12-30', await at(null, 'Dining'));
+      expect((await advice(50_000, await at(null, 'Movies & Entertainment'))).otherShops).toMatchObject([{ merchantName: 'BookMyShow', discountPaise: 5_000 }]);
 
       const dining = await at(null, 'Dining');
       expect((await recommend(card, 199_900, date, dining)).pointsEarned).toBe(9);
@@ -516,6 +553,66 @@ describe('Card catalogue management (real PostgreSQL, throwaway database)', () =
       for (const excluded of ['Fuel', 'Insurance', 'Utilities', 'Education']) {
         expect(await points(card, 100_000, date, await at(null, excluded))).toBeNull();
       }
+    });
+
+    it('recommends the corrected and new cards by their published terms', async () => {
+      await seedCatalogue(db);
+      const cardOf = async (name: string) => newCard((await db.cardProduct.findFirstOrThrow({ where: { name, ownerId: null } })).id);
+      const date = '2027-01-10';
+      // [card, shop or null, category or null for the shop's own, rupees, channel, expected]
+      const check = async (card: string, shopName: string | null, categoryName: string | null, rupees: number, expected: object, channel = 'ONLINE', on = date) => {
+        const merchant = shopName ? await db.merchant.findUniqueOrThrow({ where: { name: shopName } }) : null;
+        const categoryId = categoryName ? (await db.category.findUniqueOrThrow({ where: { name: categoryName } })).id : merchant!.defaultCategoryId;
+        const result = await recommend(card, rupees * 100, on, { categoryId, channel, ...(merchant && { merchantId: merchant.id }) });
+        expect({ shopName, categoryName, channel, ...result }).toMatchObject(expected);
+      };
+
+      const ornge = await cardOf('Swiggy Ornge');
+      await check(ornge, null, 'Groceries', 878, { cashbackPaise: 878 });
+      await check(ornge, null, 'Insurance', 1799, { cashbackPaise: 1_799 });
+      await check(ornge, 'Swiggy', null, 500, { cashbackPaise: 2_500 });
+      await check(ornge, 'Amazon', null, 1000, { cashbackPaise: 5_000 });
+      await check(ornge, 'Croma', null, 1000, { cashbackPaise: 1_000 }, 'OFFLINE');
+      await check(ornge, null, 'Pharmacy', 1000, { cashbackPaise: 5_000 });
+      await check(ornge, 'District', null, 1000, { cashbackPaise: 1_000 });
+      await check(ornge, 'Amazon', 'Gift Cards', 1000, { cashbackPaise: 0 });
+      await check(ornge, 'Amazon', null, 50_000, { cashbackPaise: 150_000 });
+      await check(ornge, 'Nykaa', null, 1000, { discountPaise: 5_000, cashbackPaise: 4_750 });
+      await check(ornge, null, 'Groceries', 878, { cashbackPaise: 4_390 }, 'ONLINE', '2026-12-31'); // December keeps the old rule
+
+      const moneyBack = await cardOf('MoneyBack+');
+      await check(moneyBack, 'Amazon', null, 30_000, { pointsEarned: 2_500 });
+      await check(moneyBack, 'Amazon', 'Gift Cards', 1000, { pointsEarned: 0 });
+
+      const prime = await cardOf('Amazon Pay (Prime)');
+      await check(prime, 'Amazon', null, 1000, { cashbackPaise: 5_000 });
+      await check(await cardOf('Amazon Pay (no Prime)'), 'Amazon', null, 1000, { cashbackPaise: 3_000 });
+      await check(prime, 'Amazon Pay Recharge & Bills', 'Utilities', 1000, { cashbackPaise: 2_000 });
+      await check(prime, null, 'Utilities', 1000, { cashbackPaise: 0 });
+      await check(prime, null, 'Groceries', 1000, { cashbackPaise: 1_000 });
+
+      const duet = await cardOf('Paisabazaar Duet');
+      await check(duet, null, 'Groceries', 1000, { cashbackPaise: 1_000 });
+      await check(duet, null, 'Groceries', 90_000, { cashbackPaise: 50_000 });
+      await check(duet, null, 'Insurance', 1000, { cashbackPaise: 0 });
+
+      const millennia = await cardOf('FIRST Millennia');
+      await check(millennia, null, 'Dining', 1000, { pointsEarned: 50 });
+      await check(millennia, null, 'Groceries', 1000, { pointsEarned: 15 });
+      await check(millennia, null, 'Insurance', 1000, { pointsEarned: 5 });
+      await check(millennia, 'District', null, 400, { discountPaise: 0 }); // no spending the month before
+      await points(millennia, 10_000, '2026-12-20');
+      await check(millennia, 'District', null, 400, { discountPaise: 10_000 });
+
+      const platinum = await cardOf('EazyDiner Platinum');
+      await check(platinum, 'EazyDiner', null, 3000, { discountPaise: 50_000, pointsEarned: 50 });
+      await check(platinum, 'BookMyShow', null, 300, { discountPaise: 15_000 });
+      await check(platinum, null, 'Insurance', 1000, { pointsEarned: 7 });
+
+      const signature = await cardOf('EazyDiner Signature');
+      await check(signature, 'EazyDiner', null, 3000, { discountPaise: 75_000, pointsEarned: 0 });
+      await check(signature, null, 'Travel', 1000, { pointsEarned: 100 });
+      await check(signature, null, 'Groceries', 1000, { pointsEarned: 40 });
     });
   });
 });

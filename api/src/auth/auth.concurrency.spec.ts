@@ -528,7 +528,7 @@ describe('One user and another user’s records', () => {
       ['DELETE /purchases/:id', `/purchases/${a.purchase}`, undefined, 404],
       ['POST /purchases', '/purchases', purchaseBody(a.card), 400],
       ['POST /purchases', '/purchases', purchaseBody(b.card, { legs: [{ cardId: b.card, amountPaise: 50_000 }, { cardId: a.card, amountPaise: 50_000 }] }), 400],
-      ['POST /purchases', '/purchases', purchaseBody(b.card, { offerId: a.offer }), 400],
+      ['POST /purchases', '/purchases', purchaseBody(b.card, { offerId: a.offer, orderValuePaise: 105_000 }), 400],
 
       ['POST /refunds', '/refunds', { transactionId: a.leg, amountPaise: 1, date: '2026-06-12' }, 404],
       ['POST /card-payments', '/card-payments', { cardId: a.card, amountPaise: 1, date: '2026-06-12' }, 400],
@@ -622,7 +622,7 @@ describe('One user and another user’s records', () => {
     const link = (user: User) => must(user.send('POST', '/cards', cardBody({ name: 'Built-in', productId: builtIn.product }))).then((c) => c.id as string);
     const [alicesCard, bobsCard] = [await link(alice), await link(bob)];
     const today = new Date().toISOString().slice(0, 10);
-    const buy = (user: User, cardId: string) => user.send('POST', '/purchases', purchaseBody(cardId, { date: today, offerId: builtIn.offer }));
+    const buy = (user: User, cardId: string) => user.send('POST', '/purchases', purchaseBody(cardId, { date: today, offerId: builtIn.offer, orderValuePaise: 105_000 }));
     const discount = async (user: User, cardId: string) =>
       (await must(user.send('POST', '/purchases/recommend', { merchantId: shop, categoryId: food, channel: 'ONLINE', date: today, amountPaise: 100_000 }))).recommendations.find(
         (r: { cardId: string }) => r.cardId === cardId,

@@ -20,4 +20,9 @@ export class RecommendPurchaseDto {
   @IsInt()
   @Min(1)
   amountPaise!: number;
+
+  /** The purchase being edited, so its own charge, rewards and offer use don't count against it. */
+  @IsOptional()
+  @IsString()
+  excludePurchaseId?: string;
 }

@@ -1,8 +1,11 @@
-import { useMemo, useState } from "react";
+import { skipToken } from "@reduxjs/toolkit/query";
+import { useEffect, useMemo, useState } from "react";
 import { CheckIcon, SparkleIcon } from "../../components/icons";
 import {
   BankAvatar,
   Button,
+  Checkbox,
+  CheckboxLabel,
   Combobox,
   CreditCardFace,
   Field,
@@ -17,17 +20,20 @@ import {
   paiseToRupeesString,
   rupeesStringToPaise,
 } from "../cards/money";
+import { BlockedOffers, OtherShops } from "./OfferHints";
 import {
   useCreateCategoryMutation,
   useCreateMerchantMutation,
   useListCategoriesQuery,
   useListMerchantsQuery,
-  useRecommendPurchaseMutation,
+  useRecommendPurchaseQuery,
 } from "./purchasesApi";
 import type {
   Channel,
   Purchase,
   RankedRecommendation,
+  RecommendPurchaseInput,
+  ShopOffer,
   UpsertPurchaseInput,
 } from "./types";
 
@@ -63,6 +69,18 @@ function sanitizeAmountInput(raw: string): string {
   );
 }
 
+/** The value once it has stopped changing for a moment, so typing an amount doesn't send a request per key. */
+function useSettled<T>(value: T, delayMs = 400): T {
+  const [settled, setSettled] = useState(value);
+  useEffect(() => {
+    const timer = setTimeout(() => setSettled(value), delayMs);
+    return () => clearTimeout(timer);
+  }, [value, delayMs]);
+  return settled;
+}
+
+const FRESH = { refetchOnMountOrArgChange: true };
+
 export function PurchaseForm({
   initial,
   onSubmit,
@@ -79,17 +97,18 @@ export function PurchaseForm({
     useListMerchantsQuery();
   const [createCategory] = useCreateCategoryMutation();
   const [createMerchant] = useCreateMerchantMutation();
-  const [
-    recommend,
-    { data: recommendation, isLoading: recommending, error: recommendError },
-  ] = useRecommendPurchaseMutation();
 
   const [merchantId, setMerchantId] = useState(initial?.merchantId ?? "");
   const [categoryId, setCategoryId] = useState(initial?.categoryId ?? "");
   const [channel, setChannel] = useState<Channel>(initial?.channel ?? "ONLINE");
   const [date, setDate] = useState(initial?.date ?? todayIso());
   const [totalAmount, setTotalAmount] = useState(
-    initial ? paiseToRupeesString(initial.totalAmountPaise) : "",
+    // The price before the offer; the purchase itself stores what was paid.
+    initial
+      ? paiseToRupeesString(
+          initial.totalAmountPaise + (initial.offer?.discountPaise ?? 0),
+        )
+      : "",
   );
   const [note, setNote] = useState(initial?.note ?? "");
   const [showNote, setShowNote] = useState(!!initial?.note);
@@ -110,7 +129,59 @@ export function PurchaseForm({
   // fixed instead of lingering until the next full submit.
   const [attempted, setAttempted] = useState(false);
 
+  const [offerTicked, setOfferTicked] = useState(!initial || !!initial.offer);
+
   const totalAmountPaise = rupeesStringToPaise(totalAmount);
+
+  const excludePurchaseId = initial?.id;
+  const details = useMemo<RecommendPurchaseInput | null>(
+    () =>
+      categoryId && totalAmountPaise && /^\d{4}-\d{2}-\d{2}$/.test(date)
+        ? {
+            merchantId: merchantId || undefined,
+            categoryId,
+            channel,
+            date,
+            amountPaise: totalAmountPaise,
+            excludePurchaseId,
+          }
+        : null,
+    [merchantId, categoryId, channel, date, totalAmountPaise, excludePurchaseId],
+  );
+
+  // Step 2: shown only while it still describes what is on the form.
+  const [checkedDetails, setCheckedDetails] =
+    useState<RecommendPurchaseInput | null>(null);
+  const isChecked =
+    !!checkedDetails && JSON.stringify(checkedDetails) === JSON.stringify(details);
+  const {
+    currentData: recommendation,
+    isFetching: recommending,
+    error: recommendError,
+    refetch: checkAgain,
+  } = useRecommendPurchaseQuery(isChecked ? checkedDetails : skipToken, FRESH);
+
+  // Step 3: the offer a single chosen card has at this shop, found even if the
+  // user never pressed "Check now", so its use is always recorded.
+  const onlyCardId = selectedCardIds.length === 1 ? selectedCardIds[0] : null;
+  const settledDetails = useSettled(details);
+  const needsOfferCheck = !!onlyCardId && !!merchantId && !!details;
+  const offerCheck = useRecommendPurchaseQuery(
+    needsOfferCheck && settledDetails === details ? details : skipToken,
+    FRESH,
+  );
+  const checkingOffer =
+    needsOfferCheck && (settledDetails !== details || offerCheck.isFetching);
+  const cardOffer =
+    needsOfferCheck && !checkingOffer
+      ? offerCheck.currentData?.recommendations.find(
+          (r) => r.cardId === onlyCardId && r.offer && r.payablePaise > 0,
+        )
+      : undefined;
+  const appliedOffer = offerTicked ? cardOffer : undefined;
+  const payablePaise = appliedOffer?.payablePaise ?? totalAmountPaise;
+  const offerLost = !!initial?.offer && !checkingOffer && !cardOffer;
+
   const legSumPaise = selectedCardIds.reduce(
     (sum, id) => sum + (rupeesStringToPaise(legAmounts[id] ?? "") ?? 0),
     0,
@@ -125,7 +196,7 @@ export function PurchaseForm({
     if (selectedCardIds.length === 0) next.cards = "Select at least one card.";
     if (
       totalAmountPaise !== null &&
-      selectedCardIds.length > 0 &&
+      selectedCardIds.length > 1 &&
       legSumPaise !== totalAmountPaise
     ) {
       next.split = `Split amounts (${formatPaiseAsRupees(legSumPaise)}) must add up to the total (${formatPaiseAsRupees(totalAmountPaise)}).`;
@@ -174,41 +245,42 @@ export function PurchaseForm({
     setLegAmounts({ [cardId]: paiseToRupeesString(totalAmountPaise) });
   }
 
-  async function handleGetRecommendations() {
+  function handleGetRecommendations() {
     setAttempted(true);
-    if (
-      !categoryId ||
-      totalAmountPaise === null ||
-      totalAmountPaise <= 0 ||
-      !/^\d{4}-\d{2}-\d{2}$/.test(date)
-    )
-      return;
-    await recommend({
-      merchantId: merchantId || undefined,
-      categoryId,
-      channel,
-      date,
-      amountPaise: totalAmountPaise,
-    });
+    if (isChecked) void checkAgain();
+    else setCheckedDetails(details);
+  }
+
+  function buyAtOtherShop(shop: ShopOffer) {
+    setMerchantId(shop.merchantId);
+    useSingleCard(shop.cardId);
+    setOfferTicked(true);
+    if (details) setCheckedDetails({ ...details, merchantId: shop.merchantId });
   }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setAttempted(true);
     const currentErrors = computeErrors();
-    if (Object.keys(currentErrors).length > 0) return;
+    if (Object.keys(currentErrors).length > 0 || checkingOffer) return;
 
     await onSubmit({
       merchantId: merchantId || undefined,
       categoryId,
       channel,
       date,
-      totalAmountPaise: totalAmountPaise!,
+      totalAmountPaise: payablePaise!,
       note: note.trim() || undefined,
       legs: selectedCardIds.map((cardId) => ({
         cardId,
-        amountPaise: rupeesStringToPaise(legAmounts[cardId] ?? "") ?? 0,
+        amountPaise: onlyCardId
+          ? payablePaise!
+          : (rupeesStringToPaise(legAmounts[cardId] ?? "") ?? 0),
       })),
+      ...(appliedOffer?.offer && {
+        offerId: appliedOffer.offer.id,
+        orderValuePaise: totalAmountPaise!,
+      }),
     });
   }
 
@@ -434,9 +506,15 @@ export function PurchaseForm({
                               {rec.pointsEarned} pts
                             </span>
                           )}
+                          {rec.cashbackPaise > 0 && (
+                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
+                              {formatPaiseAsRupees(rec.cashbackPaise)} cashback
+                            </span>
+                          )}
                           {rec.discountPaise > 0 && (
                             <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
-                              {formatPaiseAsRupees(rec.discountPaise)} off
+                              {formatPaiseAsRupees(rec.discountPaise)} off, pay{" "}
+                              {formatPaiseAsRupees(rec.payablePaise)}
                             </span>
                           )}
                           <span
@@ -495,6 +573,16 @@ export function PurchaseForm({
             )}
           </ul>
         )}
+
+        {recommendation && (
+          <>
+            <OtherShops
+              shops={recommendation.otherShops}
+              onUse={buyAtOtherShop}
+            />
+            <BlockedOffers offers={recommendation.blockedOffers} />
+          </>
+        )}
       </div>
 
       <fieldset className="flex flex-col gap-3 rounded-2xl border border-slate-100 bg-white p-4 sm:p-5">
@@ -544,7 +632,53 @@ export function PurchaseForm({
           })}
         </div>
 
-        {selectedCardIds.length > 0 && (
+        {onlyCardId && payablePaise !== null && payablePaise > 0 && (
+          <div
+            className="flex flex-col gap-2 rounded-lg bg-slate-50 p-3"
+            aria-live="polite"
+          >
+            {cardOffer?.offer && (
+              <CheckboxLabel className="items-start">
+                <Checkbox
+                  className="mt-0.5"
+                  checked={offerTicked}
+                  onChange={(e) => setOfferTicked(e.target.checked)}
+                />
+                <span>
+                  I'm using this offer:{" "}
+                  <strong className="font-semibold">
+                    {formatPaiseAsRupees(cardOffer.discountPaise)} off
+                  </strong>
+                  <span className="block text-xs text-slate-500">
+                    {cardOffer.offer.title}
+                  </span>
+                </span>
+              </CheckboxLabel>
+            )}
+            {offerLost && (
+              <p className="text-xs font-medium text-amber-700">
+                The {formatPaiseAsRupees(initial!.offer!.discountPaise)} off
+                saved with this purchase doesn't apply to these details, so
+                saving will remove it.
+              </p>
+            )}
+            {offerCheck.isError && needsOfferCheck && (
+              <p className="text-xs font-medium text-red-600">
+                Couldn't check this card's offers. Saving won't record one.
+              </p>
+            )}
+            <div className="flex items-baseline justify-between gap-3 text-sm text-slate-700">
+              <span>
+                {checkingOffer ? "Checking offers…" : "Charged to this card"}
+              </span>
+              <strong className="text-base font-semibold text-slate-900">
+                {formatPaiseAsRupees(payablePaise)}
+              </strong>
+            </div>
+          </div>
+        )}
+
+        {selectedCardIds.length > 1 && (
           <div className="flex flex-col gap-2 rounded-lg bg-slate-50 p-3">
             {selectedCardIds.map((cardId) => {
               const card = activeCards.find((c) => c.id === cardId);
@@ -583,7 +717,7 @@ export function PurchaseForm({
           type="submit"
           variant="primary"
           size="md"
-          disabled={submitting}
+          disabled={submitting || checkingOffer}
           className="flex-1 py-3 text-base shadow-sm sm:flex-none"
         >
           {submitting

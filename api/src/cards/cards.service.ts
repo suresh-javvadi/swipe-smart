@@ -372,7 +372,9 @@ export class CardsService {
     const capGroupRows = await this.prisma.capGroup.findMany({ where: { productId: card.productId } });
     const capNameById = new Map(capGroupRows.map((g) => [g.id, g.name]));
     const rulesById = new Map<string, RewardRuleInput>(input.rules.map((r) => [r.id, r]));
-    const caps: CardCapUsage[] = input.capGroups.map((group) => {
+    // A cap whose rules have all ended was replaced by a newer one.
+    const isCurrent = (capGroupId: string) => input.rules.some((r) => r.capGroupId === capGroupId && (r.validTo === null || r.validTo >= asOfDate));
+    const caps: CardCapUsage[] = input.capGroups.filter((group) => isCurrent(group.id)).map((group) => {
       const used = capUsed(input.accruals, rulesById, group, card.id, asOfDate, card.billingDay);
       return {
         capGroupId: group.id,

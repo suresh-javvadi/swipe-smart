@@ -41,4 +41,10 @@ export class UpsertPurchaseDto {
   @IsOptional()
   @IsString()
   offerId?: string;
+
+  /** Price before the offer's discount; required with offerId. totalAmountPaise is then what was actually paid. */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  orderValuePaise?: number;
 }

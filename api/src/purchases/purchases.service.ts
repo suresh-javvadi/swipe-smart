@@ -1,17 +1,22 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import {
+  betterOffersElsewhere,
   calculateDiscount,
   capRemaining,
   capUsed,
   computeEarning,
+  estimatedValuePaise,
   evaluateCard,
   isOfferEligible,
+  offerBlocker,
   rankCards,
   selectRule,
   suggestSplit,
   toIsoDate,
   type CardEvaluationInput,
   type CardRecommendation,
+  type OfferBlocker,
+  type ShopOffer,
 } from '@swipe-smart/rules-engine';
 import type { Card } from '../generated/prisma/client';
 import { Prisma } from '../generated/prisma/client';
@@ -31,7 +36,21 @@ export interface RankedRecommendation extends CardRecommendation {
 export interface RecommendationResult {
   recommendations: RankedRecommendation[];
   splitSuggestion: { cardId: string; amountPaise: number }[] | null;
+  /** Shops selling the same kind of thing where a card offer beats the best recommendation. */
+  otherShops: (ShopOffer & { merchantName: string; cardName: string; bank: string })[];
+  /** Offers running now that this purchase can't use, and why. */
+  blockedOffers: BlockedOffer[];
 }
+
+export interface BlockedOffer {
+  offerId: string;
+  title: string;
+  merchantName: string;
+  cardName: string;
+  blocker: OfferBlocker;
+}
+
+const MAX_OTHER_SHOPS = 3;
 
 // How long a write transaction will wait to acquire a Card/Offer/Purchase
 // row lock before giving up (see CLAUDE.md's concurrency note). Kept well
@@ -73,6 +92,7 @@ export class PurchasesService {
     const pointValuePaiseByCardId: Record<string, number> = {};
     const availableCreditByCardId: Record<string, number> = {};
     const recommendations: RankedRecommendation[] = [];
+    const evalInputs: CardEvaluationInput[] = [];
 
     for (const card of cards) {
       // Audit finding H1: never recommend (or include in a split) a card
@@ -87,6 +107,8 @@ export class PurchasesService {
           pointsEarned: 0,
           cashbackPaise: 0,
           discountPaise: 0,
+          offer: null,
+          payablePaise: dto.amountPaise,
           reason: `skipped: this card was opened on ${cardOpeningDate}, after the purchase date ${dto.date}`,
           cardName: card.name,
           bank: card.bank,
@@ -95,7 +117,8 @@ export class PurchasesService {
         continue;
       }
 
-      const evalInput = await this.transactions.buildCardEvaluationInput(card, dto.date, undefined, tx);
+      const evalInput = await this.transactions.buildCardEvaluationInput(card, dto.date, { excludePurchaseId: dto.excludePurchaseId }, tx);
+      evalInputs.push(evalInput);
       availableCreditByCardId[card.id] = evalInput.availableCreditPaise;
       if (card.productId) {
         pointValuePaiseByCardId[card.id] = await this.transactions.latestPointValuePaise(card.productId, dto.date, tx);
@@ -105,7 +128,7 @@ export class PurchasesService {
         ...rec,
         cardName: card.name,
         bank: card.bank,
-        estimatedValuePaise: rec.pointsEarned * (pointValuePaiseByCardId[card.id] ?? 0) + rec.cashbackPaise + rec.discountPaise,
+        estimatedValuePaise: estimatedValuePaise(rec, pointValuePaiseByCardId[card.id]),
       });
     }
 
@@ -119,7 +142,46 @@ export class PurchasesService {
       );
     }
 
-    return { recommendations: ranked, splitSuggestion };
+    // Offers belong to one shop, so picking only "Mobile Recharge" or a
+    // different shop would hide them: look at the shops of this category too.
+    const offerShopIds = [...new Set(evalInputs.flatMap((input) => input.offers.map((o) => o.merchantId)))];
+    const shops = offerShopIds.length
+      ? await tx.merchant.findMany({
+          where: { id: { in: offerShopIds }, OR: [{ id: ctx.merchantId ?? '' }, ...(dto.channel === 'ONLINE' ? [{ defaultCategoryId: dto.categoryId }] : [])] },
+          select: { id: true, name: true },
+        })
+      : [];
+    const shopNames = new Map(shops.map((shop) => [shop.id, shop.name]));
+    const cardsById = new Map(cards.map((card) => [card.id, card]));
+
+    const otherShops = betterOffersElsewhere(
+      evalInputs,
+      ctx,
+      dto.amountPaise,
+      shops.map((shop) => shop.id),
+      ranked[0]?.estimatedValuePaise ?? 0,
+      pointValuePaiseByCardId,
+    )
+      .slice(0, MAX_OTHER_SHOPS)
+      .map((option) => {
+        const { name, bank } = cardsById.get(option.cardId)!;
+        return { ...option, merchantName: shopNames.get(option.merchantId)!, cardName: name, bank };
+      });
+
+    const blockedOffers = evalInputs.flatMap((input) =>
+      input.offers.flatMap((offer): BlockedOffer[] => {
+        const merchantName = shopNames.get(offer.merchantId);
+        if (!merchantName) return [];
+        const blocker = offerBlocker(
+          offer,
+          { orderValuePaise: dto.amountPaise, pastSpendPaise: input.pastSpendByOfferId?.[offer.id] ?? 0, date: dto.date },
+          input.redemptions,
+        );
+        return blocker ? [{ offerId: offer.id, title: offer.title, merchantName, cardName: cardsById.get(input.card.id)!.name, blocker }] : [];
+      }),
+    );
+
+    return { recommendations: ranked, splitSuggestion, otherShops, blockedOffers };
   }
 
   async create(dto: UpsertPurchaseDto) {
@@ -298,6 +360,10 @@ export class PurchasesService {
       throw new BadRequestException(`Sum of transaction legs (${legSum}) must equal totalAmountPaise (${dto.totalAmountPaise})`);
     }
 
+    if (dto.offerId && dto.orderValuePaise === undefined) {
+      throw new BadRequestException('orderValuePaise (the price before the discount) is required with offerId');
+    }
+
     const cardIds = dto.legs.map((leg) => leg.cardId);
     if (new Set(cardIds).size !== cardIds.length) {
       throw new BadRequestException("Each card may only appear once in a purchase's legs; combine the amount into a single leg instead");
@@ -391,14 +457,21 @@ export class PurchasesService {
     const offerInput = evalInput.offers.find((o) => o.id === offerId);
     if (!offerInput) throw new BadRequestException(`Offer "${offer.title}" is not available for the chosen card`);
 
+    const orderValuePaise = dto.orderValuePaise!; // validateShape requires it with offerId
     const pastSpend = evalInput.pastSpendByOfferId?.[offerId] ?? 0;
     const eligibility = isOfferEligible(
       offerInput,
-      { merchantId: dto.merchantId ?? null, orderValuePaise: dto.totalAmountPaise, pastSpendPaise: pastSpend, date: dto.date },
+      { merchantId: dto.merchantId ?? null, orderValuePaise, pastSpendPaise: pastSpend, date: dto.date },
       evalInput.redemptions,
     );
     if (!eligibility.eligible) {
       throw new BadRequestException(`Offer "${offer.title}" is not eligible: ${eligibility.reason}`);
+    }
+
+    // Rewards and credit use are calculated from the total, so it must be the discounted one.
+    const paidPaise = orderValuePaise - calculateDiscount(offerInput, orderValuePaise);
+    if (dto.totalAmountPaise !== paidPaise) {
+      throw new BadRequestException(`With offer "${offer.title}" the amount paid should be ${paidPaise} paise, not ${dto.totalAmountPaise}`);
     }
   }
 
@@ -462,7 +535,7 @@ export class PurchasesService {
           validFrom: toIsoDate(offer.validFrom),
           validTo: offer.validTo ? toIsoDate(offer.validTo) : null,
         },
-        dto.totalAmountPaise,
+        dto.orderValuePaise!,
       );
       await tx.offerRedemption.create({ data: { purchaseId, offerId: dto.offerId, discountPaise } });
     }

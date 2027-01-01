@@ -442,13 +442,19 @@ describe('CardsService', () => {
 
       prisma.card.findFirst.mockResolvedValue(baseCardRow({ productId: 'product-1' }));
       prisma.cardProduct.findUniqueOrThrow.mockResolvedValue({ id: 'product-1', name: 'SBI SimplyCLICK', pointsUnitName: 'Reward Points' });
-      prisma.capGroup.findMany.mockResolvedValue([{ id: 'cap-1', productId: 'product-1', name: '10X monthly cap', limit: 10_000, unit: 'POINTS', period: 'CALENDAR_MONTH', limitChanges: [] }]);
+      prisma.capGroup.findMany.mockResolvedValue([{ id: 'cap-1', productId: 'product-1', name: '10X monthly cap', limit: 10_000, unit: 'POINTS', period: 'CALENDAR_MONTH', limitChanges: [] }, { id: 'cap-old', productId: 'product-1', name: 'Replaced cap', limit: 1, unit: 'POINTS', period: 'CALENDAR_MONTH', limitChanges: [] }]);
       prisma.rewardRule.findMany.mockResolvedValue([
         {
           id: 'rule-1', productId: 'product-1', kind: 'EARN', rewardType: 'POINTS', priority: 0,
           merchantId: null, categoryId: null, channel: null, points: 10, cashbackBps: 0, perAmountPaise: 10000,
           capGroupId: 'cap-1', afterCapPoints: 1, afterCapBps: 0,
           validFrom: new Date('2026-01-01T00:00:00.000Z'), validTo: null,
+        },
+        {
+          id: 'rule-old', productId: 'product-1', kind: 'EARN', rewardType: 'POINTS', priority: 0,
+          merchantId: null, categoryId: null, channel: null, points: 1, cashbackBps: 0, perAmountPaise: 10000,
+          capGroupId: 'cap-old', afterCapPoints: 0, afterCapBps: 0,
+          validFrom: new Date('2025-01-01T00:00:00.000Z'), validTo: new Date('2025-12-31T00:00:00.000Z'),
         },
       ]);
       prisma.offer.findMany.mockResolvedValue([

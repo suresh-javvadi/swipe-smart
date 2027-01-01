@@ -28,6 +28,8 @@ export interface UpsertPurchaseInput {
   note?: string;
   legs: PurchaseLegInput[];
   offerId?: string;
+  /** Price before the offer's discount; sent with offerId. */
+  orderValuePaise?: number;
 }
 
 // Mirrors api/src/purchases/purchases.service.ts's toDetail().
@@ -62,6 +64,7 @@ export interface RecommendPurchaseInput {
   channel: Channel;
   date: string;
   amountPaise: number;
+  excludePurchaseId?: string;
 }
 
 // Mirrors api/src/purchases/purchases.service.ts's RankedRecommendation.
@@ -71,7 +74,11 @@ export interface RankedRecommendation {
   bank: string;
   canAfford: boolean;
   pointsEarned: number;
+  cashbackPaise: number;
   discountPaise: number;
+  offer: { id: string; title: string } | null;
+  /** The price minus the offer's discount. */
+  payablePaise: number;
   estimatedValuePaise: number;
   reason: string;
 }
@@ -84,4 +91,22 @@ export interface SplitAllocation {
 export interface RecommendationResult {
   recommendations: RankedRecommendation[];
   splitSuggestion: SplitAllocation[] | null;
+  otherShops: ShopOffer[];
+  blockedOffers: BlockedOffer[];
+}
+
+export interface ShopOffer extends RankedRecommendation {
+  merchantId: string;
+  merchantName: string;
+}
+
+export interface BlockedOffer {
+  offerId: string;
+  title: string;
+  merchantName: string;
+  cardName: string;
+  blocker:
+    | { kind: 'MIN_SPEND'; missingPaise: number }
+    | { kind: 'USED_UP'; usesPerMonth: number }
+    | { kind: 'PAST_SPEND'; missingPaise: number; months: number };
 }

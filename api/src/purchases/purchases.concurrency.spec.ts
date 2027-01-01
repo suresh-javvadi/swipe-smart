@@ -208,10 +208,11 @@ describe('PurchasesService -- concurrency (real PostgreSQL, throwaway database)'
       categoryId,
       channel: 'ONLINE' as const,
       date: '2026-06-15',
-      totalAmountPaise: 5_000,
+      totalAmountPaise: 4_000,
       note: undefined,
-      legs: [{ cardId: card.id, amountPaise: 5_000 }],
+      legs: [{ cardId: card.id, amountPaise: 4_000 }],
       offerId: offer.id,
+      orderValuePaise: 5_000,
     };
 
     const [resultA, resultB] = await Promise.allSettled([serviceA.create({ ...dto }), serviceB.create({ ...dto })]);

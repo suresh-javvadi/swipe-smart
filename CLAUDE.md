@@ -95,11 +95,6 @@ At the end of each session, update "Progress" and record any new decision in thi
     every future query that reads or writes Card/Purchase/Transaction/etc. **must**
     filter by the authenticated user's own cards; do not add a query that trusts a
     client-supplied id without that check.
-  - HDFC MoneyBack+'s cap-scope assumption (2,500-point cap applies only to the 20X
-    merchant bonus, not the uncapped 2X base rate) is **unverified** -- not stated
-    explicitly in the source review-site notes and not confirmed against HDFC's own
-    page. Treat it as a guess encoded in the seed data, not a confirmed bank benefit,
-    until checked.
 - Done (27 Dec 2026): **Cards Management** (first Phase 1 feature module) --
   - Backend: `api/src/cards/` (controller, service, create/update DTOs), full CRUD except
     user-ownership is enforced in the WHERE clause of every query/mutation itself, not a
@@ -738,7 +733,38 @@ At the end of each session, update "Progress" and record any new decision in thi
   - Limits: emails are not verified, rate limits are in memory and per IP address (behind a
     proxy everyone shares one), shops and categories are shared by all users.
   - Tests: rules-engine 132, api 180, real-PostgreSQL 120.
-- Next: Phase 1 is complete; the user picks what comes next
+- Done (1 Jan 2027): **better recommendations, part 1** (offer use, amount paid, recharges and
+  movie tickets) --
+  - `Purchase.totalAmountPaise` and its legs are what was **paid**. With an offer, the price before
+    the discount is that plus `OfferRedemption.discountPaise`. Saving with `offerId` needs
+    `orderValuePaise` (that price); the API recomputes the discount and refuses any other total.
+  - Rewards, cap use and credit needed are all worked out on the amount paid (`payablePaise`).
+  - The form ticks the chosen card's offer by default, for one card only (not a split), and looks
+    it up even if "Check now" was never pressed. An edit keeps it: `excludePurchaseId` stops a
+    purchase from using up its own offer.
+  - An offer belongs to one shop, so `recommend` also returns `otherShops` (shops with the same
+    default category whose offer beats the best pick; online only) and `blockedOffers` (offers
+    running now that can't be used, and why).
+  - District's "second ticket free" now means half the order up to Rs 200 (assumes 2 tickets). The
+    old row, which gave Rs 200 off any order, ends 31 Dec 2026. Seed run on the real database 1 Jan 2027.
+  - Tests: rules-engine 139, api 182, real-PostgreSQL 121.
+- Done (1 Jan 2027): **card rates corrected from bank terms, and 6 built-in products added** --
+  - Swiggy Ornge wrongly gave 5% on every online purchase. Wrong rows end 31 Dec 2026 and new ones
+    start 1 Jan 2027, so December purchases keep what they earned. Same for MoneyBack+ and My Zone
+    fixes. Details are under Seed data. Seed run on the real database 1 Jan 2027.
+  - New: Amazon Pay ICICI (Prime, no Prime), RBL Paisabazaar Duet, IDFC FIRST Millennia, IndusInd
+    EazyDiner (Platinum, Signature).
+  - An EXCLUDE beats every EARN rule, even a shop's own. Where a shop must still earn inside a
+    category that earns nothing, use a 0% EARN rule for the category instead (see Amazon Pay).
+  - The card usage panel hides a cap once all its rules have ended.
+  - In the real database: KFC and McDonald's moved to Dining, Rapido to Travel; unused categories Food,
+    Dinner and Charges removed. Rules match the exact category, so avoid near-duplicates of a seeded one.
+  - Limits: a rule has no minimum purchase, no birthday or abroad rate, and can't need a shop and a
+    category together. Discounts are whole percents.
+  - Not rechecked against bank terms: SBI SimplyCLICK, Yes Bank PaisaSave.
+  - Tests: rules-engine 139, api 182, real-PostgreSQL 122.
+- Next: recommendation improvements still open: split payments that maximise rewards, tie-breaks
+  (usage warning, then later due date), "better than your next card" in the reason
 - Open questions: none
 
 ## Local dev environment
@@ -877,16 +903,47 @@ Collected 24 Dec 2026, partly from review sites. Verify against bank pages befor
 - 20 points per Rs 200: Amazon, Flipkart, Swiggy, BigBasket, Reliance Smart; cap 2,500 points per calendar month
 - 2 points per Rs 200: other spends
 - No points: fuel, rent, government, wallet loads
-- **Unverified assumption, encoded in the seed data, not a confirmed bank benefit:** the
-  2,500-point cap is modeled as applying only to the 20X merchant bonus, leaving the 2X
-  base rate uncapped. The source notes never state this explicitly -- check HDFC's own
-  page before relying on it.
+- No points either: gift cards, EMI, cash
+- Checked 1 Jan 2027 against HDFC's terms of 15 May 2026: the cap covers only the 5 shops, and spending
+  there past the cap earns nothing. Not modeled: groceries are also limited to 1,000 points a month.
+
+**Swiggy Ornge HDFC** (cashback; from HDFC's terms of 15 Dec 2026)
+- 5%: Swiggy; and online only, Amazon, Flipkart, Myntra, Nykaa, Ajio, Meesho, PharmEasy, Croma, Vijay Sales,
+  Reliance Digital, Netflix, Hotstar, SonyLIV, BookMyShow, Uber, Ola, Cleartrip, Paytm Travel, EaseMyTrip,
+  Ixigo, Yatra, Ibibo, and fashion, pharmacy, electronics, personal care and pet shops
+- 1%: everything else, including insurance, groceries and recharges
+- Caps per billing cycle: Rs 1,500 for all the 5% together, Rs 1,000 for the 1%
+- Nothing: fuel, rent, government, wallet loads, education, gaming, gift cards, EMI, jewellery, cash
+- Nykaa: 5% off Rs 1,000 or more, up to Rs 100, 2 uses per month
+- Cleartrip: flights 6.35% (6% used), hotels 20%, each up to Rs 1,500
+- **Not confirmed:** the Cleartrip rates (HDFC and Cleartrip differ) and whether every shop in the 5%
+  categories counts (HDFC says "select merchants"). Not modeled: minimum Rs 249 for 5%, Rs 100 for 1%.
+
+**Amazon Pay ICICI** (from ICICI's terms of 12 Oct 2026; Rs 1 per point, modeled as cashback)
+- Amazon: 5% with Prime, 3% without (two products). Recharges and bills paid in Amazon: 2%. Others: 1%. No cap.
+- Nothing: utilities and telecom outside Amazon, fuel, rent, education, tax, EMI, cash. Wallet loads are assumed.
+
+**RBL Paisabazaar Duet** (from RBL's terms; not the paid Duet Plus)
+- 1%, capped at Rs 500 per calendar month
+- Nothing: fuel, wallet loads, government, insurance, education, EMI, cash, utilities (from RBL's example)
+
+**IDFC FIRST Millennia** (1 point = 25 paise; from IDFC FIRST's page)
+- Per Rs 200: 10 points on dining and travel, 1 on utilities, telecom, insurance and tolls, 3 on the rest
+- No points: fuel, EMI, cash
+- District: 25% off movies up to Rs 100, once a month, needs a transaction in the month before
+
+**IndusInd EazyDiner** (from IndusInd's pages; point values from its worked examples)
+- Platinum (1 point = 20 paise): 2 points per Rs 100; 0.7 on insurance, rent, utilities, government; no fuel.
+  EazyDiner 20% off up to Rs 500, 3 a month. BookMyShow second ticket free up to Rs 200, once a month.
+- Signature (1 point = 10 paise): per Rs 100, 10 points on travel, entertainment and shopping, 4 on the rest;
+  no fuel or dining. EazyDiner 25% off up to Rs 1,000 (Rs 2,000 a month, modeled as 2 uses).
 
 **Axis My Zone** (1 point = 20 paise)
 - 4 points per Rs 200: eligible spends
 - Swiggy: Rs 120 off orders of Rs 500 or more, 2 uses per month
-- Movies on District: second ticket free up to Rs 200 per month, needs Rs 25,000 spend in the previous 3 months
-- No points: rent, wallet loads, fuel, government, EMI
+- Movies on District: second ticket free up to Rs 200 per month (modeled as half of a 2-ticket order), needs Rs 25,000 spend in the previous 3 months
+- No points: rent, wallet loads, fuel, government, EMI, utilities, telecom, insurance, gift cards, tolls, cash
+- Cleartrip until 30 Nov 2027: same as NEO, with code CTAXISMYZONE
 
 **Axis NEO** (1 point = 20 paise; from Axis's own terms, checked 30 Dec 2026)
 - 1 point per Rs 200; no cap is published

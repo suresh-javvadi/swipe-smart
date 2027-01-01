@@ -1,4 +1,4 @@
-import { calculateDiscount, isOfferEligible, usesThisMonth } from '../offers';
+import { calculateDiscount, isOfferEligible, offerBlocker, usesThisMonth } from '../offers';
 import type { OfferInput, RedemptionRecord } from '../types';
 
 function offer(overrides: Partial<OfferInput> = {}): OfferInput {
@@ -139,5 +139,29 @@ describe('calculateDiscount', () => {
     const districtOffer = offer({ discountType: 'PERCENT', discountValue: 100, maxDiscountPaise: 20000 });
     expect(calculateDiscount(districtOffer, 15000)).toBe(15000); // 100% of Rs 150, under the Rs 200 cap
     expect(calculateDiscount(districtOffer, 50000)).toBe(20000); // 100% of Rs 500 would be Rs 500, capped at Rs 200
+  });
+});
+
+describe('offerBlocker', () => {
+  const offer: OfferInput = {
+    id: 'o', productId: 'p', merchantId: 'bms', title: '10% off', discountType: 'PERCENT', discountValue: 10, maxDiscountPaise: 10000,
+    minSpendPaise: 50000, usesPerMonth: 1, requiredPastSpendPaise: 2_500_000, requiredPastMonths: 3, validFrom: '2026-01-01', validTo: '2026-12-31',
+  };
+  const ctx = { orderValuePaise: 60000, pastSpendPaise: 2_500_000, date: '2026-06-15' };
+  const used = [{ offerId: 'o', purchaseDate: '2026-06-01', reversedAt: null }];
+
+  it('says what is missing, and null when nothing is', () => {
+    expect(offerBlocker(offer, ctx, [])).toBeNull();
+    expect(offerBlocker(offer, { ...ctx, orderValuePaise: 45100 }, [])).toEqual({ kind: 'MIN_SPEND', missingPaise: 4900 });
+    expect(offerBlocker(offer, { ...ctx, pastSpendPaise: 1_000_000 }, [])).toEqual({ kind: 'PAST_SPEND', missingPaise: 1_500_000, months: 3 });
+    expect(offerBlocker(offer, ctx, used)).toEqual({ kind: 'USED_UP', usesPerMonth: 1 });
+  });
+
+  it('puts a used-up offer before anything the user could still do', () => {
+    expect(offerBlocker(offer, { ...ctx, orderValuePaise: 100, pastSpendPaise: 0 }, used)).toMatchObject({ kind: 'USED_UP' });
+  });
+
+  it('says nothing about an offer that is not running', () => {
+    expect(offerBlocker(offer, { ...ctx, date: '2027-01-01', orderValuePaise: 100 }, [])).toBeNull();
   });
 });

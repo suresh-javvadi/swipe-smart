@@ -22,9 +22,10 @@ export const purchasesApi = api.injectEndpoints({
       query: (id) => ({ url: `/purchases/${id}`, method: 'DELETE' }),
       invalidatesTags: ['Purchase', 'Card', 'CardUsage', 'CardProduct'],
     }),
-    // Read-only: never invalidates anything, because it never writes anything.
-    recommendPurchase: builder.mutation<RecommendationResult, RecommendPurchaseInput>({
+    // A query although it is a POST: it only reads.
+    recommendPurchase: builder.query<RecommendationResult, RecommendPurchaseInput>({
       query: (body) => ({ url: '/purchases/recommend', method: 'POST', body }),
+      providesTags: ['Purchase', 'Card', 'CardProduct'],
     }),
     listCategories: builder.query<Category[], void>({
       query: () => '/categories',
@@ -50,7 +51,7 @@ export const {
   useCreatePurchaseMutation,
   useUpdatePurchaseMutation,
   useDeletePurchaseMutation,
-  useRecommendPurchaseMutation,
+  useRecommendPurchaseQuery,
   useListCategoriesQuery,
   useCreateCategoryMutation,
   useListMerchantsQuery,

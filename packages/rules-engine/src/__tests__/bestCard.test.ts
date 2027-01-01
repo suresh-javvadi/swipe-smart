@@ -1,4 +1,5 @@
-import { evaluateCard, rankCards, suggestSplit } from '../bestCard';
+import { betterOffersElsewhere, evaluateCard, rankCards, suggestSplit } from '../bestCard';
+import type { CardEvaluationInput } from '../bestCard';
 import type { CapGroupInput, CardInput, OfferInput, PurchaseContext, RewardRuleInput } from '../types';
 
 const ctx: PurchaseContext = { merchantId: 'swiggy', categoryId: 'food-delivery', channel: 'ONLINE', date: '2026-06-15' };
@@ -49,7 +50,8 @@ describe('evaluateCard', () => {
       60000,
     );
     expect(result.canAfford).toBe(true);
-    expect(result.pointsEarned).toBe(60); // 6 units of Rs 100 * 10 pts
+    expect(result.pointsEarned).toBe(40); // Rs 600 - Rs 120 = Rs 480 paid: 4 units of Rs 100 * 10 pts
+    expect(result).toMatchObject({ payablePaise: 48000, offer: { id: 'o1', title: 'Rs 120 off' } });
     expect(result.discountPaise).toBe(12000);
     expect(result.reason).toContain('120');
   });
@@ -135,12 +137,51 @@ describe('evaluateCard offer selection (audit finding A3)', () => {
   });
 });
 
+describe('offers and the amount actually paid', () => {
+  const offer = (overrides: Partial<OfferInput> = {}): OfferInput => ({
+    id: 'o1', productId: 'p1', merchantId: 'paytm', title: '5% off', discountType: 'PERCENT', discountValue: 5,
+    maxDiscountPaise: 15000, minSpendPaise: 29900, usesPerMonth: 1, requiredPastSpendPaise: null, requiredPastMonths: null,
+    validFrom: '2026-01-01', validTo: null, ...overrides,
+  });
+  const input = (id: string, overrides: Partial<CardEvaluationInput> = {}): CardEvaluationInput => ({
+    card: card(id), availableCreditPaise: 1_000_000, rules: [], capGroups: [], accruals: [], offers: [], redemptions: [], ...overrides,
+  });
+  const recharge: PurchaseContext = { merchantId: 'paytm', categoryId: 'recharge', channel: 'ONLINE', date: '2026-06-15' };
+
+  it('earns cashback on the discounted price', () => {
+    const result = evaluateCard(input('c', { offers: [offer()], rules: [rule({ rewardType: 'CASHBACK', cashbackBps: 500, points: 0 })] }), recharge, 100_000);
+    expect(result).toMatchObject({ discountPaise: 5000, payablePaise: 95_000, cashbackPaise: 4750 });
+  });
+
+  it('only needs credit for the discounted price', () => {
+    const withCredit = (availableCreditPaise: number) => evaluateCard(input('c', { offers: [offer()], availableCreditPaise }), recharge, 100_000);
+    expect(withCredit(95_000).canAfford).toBe(true);
+    expect(withCredit(94_999)).toMatchObject({ canAfford: false, discountPaise: 0, offer: null });
+  });
+
+  it('finds a better offer at another shop, with the best card for it', () => {
+    const inputs = [input('plain', { offers: [offer({ id: 'small', discountValue: 2 })] }), input('neo', { offers: [offer()] })];
+    const noShop = { ...recharge, merchantId: null };
+    expect(betterOffersElsewhere(inputs, noShop, 100_000, ['paytm', 'no-offers'], 4999)).toMatchObject([
+      { merchantId: 'paytm', cardId: 'neo', payablePaise: 95_000, estimatedValuePaise: 5000 },
+    ]);
+    expect(betterOffersElsewhere(inputs, noShop, 100_000, ['paytm'], 5000)).toEqual([]); // no better than here
+    expect(betterOffersElsewhere(inputs, recharge, 100_000, ['paytm'], 0)).toEqual([]); // already buying there
+    expect(betterOffersElsewhere(inputs, noShop, 29_899, ['paytm'], 0)).toEqual([]); // below the minimum
+  });
+
+  it('suggests no shop for a better reward rate alone', () => {
+    const inputs = [input('c', { rules: [rule({ merchantId: 'paytm', rewardType: 'CASHBACK', cashbackBps: 1000, points: 0 })] })];
+    expect(betterOffersElsewhere(inputs, { ...recharge, merchantId: null }, 100_000, ['paytm'], 0)).toEqual([]);
+  });
+});
+
 describe('rankCards', () => {
   it('ranks affordable cards by estimated value and puts unaffordable ones last', () => {
     const recs = [
-      { cardId: 'low-value', canAfford: true, pointsEarned: 10, cashbackPaise: 0, discountPaise: 0, reason: '' },
-      { cardId: 'cannot-afford', canAfford: false, pointsEarned: 0, cashbackPaise: 0, discountPaise: 0, reason: '' },
-      { cardId: 'high-value', canAfford: true, pointsEarned: 100, cashbackPaise: 0, discountPaise: 0, reason: '' },
+      { cardId: 'low-value', canAfford: true, pointsEarned: 10, cashbackPaise: 0, discountPaise: 0, offer: null, payablePaise: 0, reason: '' },
+      { cardId: 'cannot-afford', canAfford: false, pointsEarned: 0, cashbackPaise: 0, discountPaise: 0, offer: null, payablePaise: 0, reason: '' },
+      { cardId: 'high-value', canAfford: true, pointsEarned: 100, cashbackPaise: 0, discountPaise: 0, offer: null, payablePaise: 0, reason: '' },
     ];
     const ranked = rankCards(recs, { 'low-value': 25, 'high-value': 25 }); // same point value, so pure points comparison
     expect(ranked.map((r) => r.cardId)).toEqual(['high-value', 'low-value', 'cannot-afford']);
@@ -148,8 +189,8 @@ describe('rankCards', () => {
 
   it('accounts for discountPaise alongside point value', () => {
     const recs = [
-      { cardId: 'points-only', canAfford: true, pointsEarned: 100, cashbackPaise: 0, discountPaise: 0, reason: '' },
-      { cardId: 'discount-only', canAfford: true, pointsEarned: 0, cashbackPaise: 0, discountPaise: 5000, reason: '' },
+      { cardId: 'points-only', canAfford: true, pointsEarned: 100, cashbackPaise: 0, discountPaise: 0, offer: null, payablePaise: 0, reason: '' },
+      { cardId: 'discount-only', canAfford: true, pointsEarned: 0, cashbackPaise: 0, discountPaise: 5000, offer: null, payablePaise: 0, reason: '' },
     ];
     // points-only: 100 * 20 paise/pt = 2000 paise of value; discount-only: 5000 paise flat -- discount wins
     const ranked = rankCards(recs, { 'points-only': 20 });
@@ -158,8 +199,8 @@ describe('rankCards', () => {
 
   it('accounts for cashbackPaise (already in paise, no point-value conversion needed)', () => {
     const recs = [
-      { cardId: 'points-card', canAfford: true, pointsEarned: 80, cashbackPaise: 0, discountPaise: 0, reason: '' }, // 80 * 20 = 1600 paise
-      { cardId: 'cashback-card', canAfford: true, pointsEarned: 0, cashbackPaise: 2000, discountPaise: 0, reason: '' },
+      { cardId: 'points-card', canAfford: true, pointsEarned: 80, cashbackPaise: 0, discountPaise: 0, offer: null, payablePaise: 0, reason: '' }, // 80 * 20 = 1600 paise
+      { cardId: 'cashback-card', canAfford: true, pointsEarned: 0, cashbackPaise: 2000, discountPaise: 0, offer: null, payablePaise: 0, reason: '' },
     ];
     const ranked = rankCards(recs, { 'points-card': 20 });
     expect(ranked[0].cardId).toBe('cashback-card');

@@ -3,7 +3,7 @@ import type { IsoDate, OfferInput, Paise, RedemptionRecord } from './types';
 
 export interface OfferContext {
   merchantId: string | null;
-  /** Order value before discount: sum(transaction legs) + any discount already implied -- see CLAUDE.md note on this ambiguity. */
+  /** The price before the discount. A Purchase stores what was paid, so this is its total plus the discount. */
   orderValuePaise: Paise;
   /** Spend in the `requiredPastMonths` window before `date`, if the offer needs it. */
   pastSpendPaise: Paise;
@@ -57,6 +57,28 @@ export function isOfferEligible(
     return { eligible: false, reason: 'required past spend has not been met' };
   }
   return { eligible: true };
+}
+
+export type OfferBlocker =
+  | { kind: 'MIN_SPEND'; missingPaise: Paise }
+  | { kind: 'USED_UP'; usesPerMonth: number }
+  | { kind: 'PAST_SPEND'; missingPaise: Paise; months: number };
+
+/**
+ * What stands between the user and an offer that is running on this date, or
+ * null if nothing does or the offer isn't running. The one the user can do
+ * least about comes first.
+ */
+export function offerBlocker(offer: OfferInput, ctx: Omit<OfferContext, 'merchantId'>, redemptions: readonly RedemptionRecord[]): OfferBlocker | null {
+  if (!isOfferValidOn(offer, ctx.date)) return null;
+  if (offer.usesPerMonth !== null && usesThisMonth(offer, redemptions, ctx.date) >= offer.usesPerMonth) {
+    return { kind: 'USED_UP', usesPerMonth: offer.usesPerMonth };
+  }
+  if (offer.requiredPastSpendPaise !== null && ctx.pastSpendPaise < offer.requiredPastSpendPaise) {
+    return { kind: 'PAST_SPEND', missingPaise: offer.requiredPastSpendPaise - ctx.pastSpendPaise, months: offer.requiredPastMonths ?? 0 };
+  }
+  if (ctx.orderValuePaise < offer.minSpendPaise) return { kind: 'MIN_SPEND', missingPaise: offer.minSpendPaise - ctx.orderValuePaise };
+  return null;
 }
 
 export function calculateDiscount(offer: OfferInput, orderValuePaise: Paise): Paise {

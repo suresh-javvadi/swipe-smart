@@ -30,7 +30,15 @@ export interface CardRecommendation {
   pointsEarned: number;
   cashbackPaise: number;
   discountPaise: number;
+  offer: AppliedOffer | null;
+  /** What the card is charged: the price minus the offer's discount. Rewards are earned on this. */
+  payablePaise: number;
   reason: string;
+}
+
+export interface AppliedOffer {
+  id: string;
+  title: string;
 }
 
 function formatRupees(paise: number): string {
@@ -40,37 +48,12 @@ function formatRupees(paise: number): string {
 export function evaluateCard(input: CardEvaluationInput, ctx: PurchaseContext, amountPaise: number): CardRecommendation {
   const { card, availableCreditPaise, rules, capGroups, accruals, offers, redemptions, pastSpendByOfferId } = input;
 
-  if (amountPaise > availableCreditPaise) {
-    return {
-      cardId: card.id,
-      canAfford: false,
-      pointsEarned: 0,
-      cashbackPaise: 0,
-      discountPaise: 0,
-      reason: `skipped: needs ${formatRupees(amountPaise)} but only ${formatRupees(availableCreditPaise)} available`,
-    };
-  }
-
-  const rule = selectRule(rules, ctx);
-  let pointsEarned = 0;
-  let cashbackPaise = 0;
-  let earnReason = 'no matching reward rule';
-  if (rule) {
-    const capGroup = rule.capGroupId ? (capGroups.find((g) => g.id === rule.capGroupId) ?? null) : null;
-    const rulesById = new Map(rules.map((r) => [r.id, r]));
-    const remaining = capGroup ? capRemaining(capGroup, capUsed(accruals, rulesById, capGroup, card.id, ctx.date, card.billingDay)) : null;
-    const earning = computeEarning(rule, amountPaise, remaining);
-    pointsEarned = earning.pointsEarned;
-    cashbackPaise = earning.cashbackPaise;
-    earnReason = earning.breakdown;
-  }
-
   // Audit finding A3: evaluate every offer for this merchant, not just the
   // first one in the array -- a merchant can have several offers, and the
   // first found is not necessarily eligible (expired, min-spend not met,
   // uses exhausted) or the best of the eligible ones.
   let discountPaise = 0;
-  let offerReason = '';
+  let offer: AppliedOffer | null = null;
   const eligibleOffers = offers
     .filter((o) => o.merchantId === ctx.merchantId)
     .map((o) => {
@@ -87,10 +70,46 @@ export function evaluateCard(input: CardEvaluationInput, ctx: PurchaseContext, a
   if (eligibleOffers.length > 0) {
     const best = eligibleOffers.reduce((a, b) => (b.discountPaise > a.discountPaise ? b : a));
     discountPaise = best.discountPaise;
-    offerReason = ` + ${formatRupees(discountPaise)} off (${best.offer.title})`;
+    offer = { id: best.offer.id, title: best.offer.title };
   }
 
-  return { cardId: card.id, canAfford: true, pointsEarned, cashbackPaise, discountPaise, reason: `${earnReason}${offerReason}` };
+  // The card is only charged what is left after the discount.
+  const payablePaise = amountPaise - discountPaise;
+
+  if (payablePaise > availableCreditPaise) {
+    return {
+      cardId: card.id,
+      canAfford: false,
+      pointsEarned: 0,
+      cashbackPaise: 0,
+      discountPaise: 0,
+      offer: null,
+      payablePaise: amountPaise,
+      reason: `skipped: needs ${formatRupees(payablePaise)} but only ${formatRupees(availableCreditPaise)} available`,
+    };
+  }
+
+  const rule = selectRule(rules, ctx);
+  let pointsEarned = 0;
+  let cashbackPaise = 0;
+  let earnReason = 'no matching reward rule';
+  if (rule) {
+    const capGroup = rule.capGroupId ? (capGroups.find((g) => g.id === rule.capGroupId) ?? null) : null;
+    const rulesById = new Map(rules.map((r) => [r.id, r]));
+    const remaining = capGroup ? capRemaining(capGroup, capUsed(accruals, rulesById, capGroup, card.id, ctx.date, card.billingDay)) : null;
+    const earning = computeEarning(rule, payablePaise, remaining);
+    pointsEarned = earning.pointsEarned;
+    cashbackPaise = earning.cashbackPaise;
+    earnReason = earning.breakdown;
+  }
+
+  const offerReason = offer ? ` + ${formatRupees(discountPaise)} off (${offer.title})` : '';
+  return { cardId: card.id, canAfford: true, pointsEarned, cashbackPaise, discountPaise, offer, payablePaise, reason: `${earnReason}${offerReason}` };
+}
+
+/** What a recommendation is worth in paise: points at the card's point value, cashback and discount. */
+export function estimatedValuePaise(rec: CardRecommendation, pointValuePaise = 0): number {
+  return rec.pointsEarned * pointValuePaise + rec.cashbackPaise + rec.discountPaise;
 }
 
 /**
@@ -107,10 +126,43 @@ export function rankCards(
   const affordable = evaluations.filter((e) => e.canAfford);
   const unaffordable = evaluations.filter((e) => !e.canAfford);
 
-  const valueOf = (e: CardRecommendation) => e.pointsEarned * (pointValuePaiseByCardId[e.cardId] ?? 0) + e.cashbackPaise + e.discountPaise;
+  const valueOf = (e: CardRecommendation) => estimatedValuePaise(e, pointValuePaiseByCardId[e.cardId]);
 
   const sorted = [...affordable].sort((a, b) => valueOf(b) - valueOf(a));
   return [...sorted, ...unaffordable];
+}
+
+export interface ShopOffer extends CardRecommendation {
+  merchantId: string;
+  estimatedValuePaise: number;
+}
+
+/**
+ * Offers at other shops selling the same kind of thing (recharges, movie
+ * tickets...) that beat `valueToBeatPaise`, the best the user gets where they
+ * are buying now. One entry per shop, with its best card, highest value first.
+ * Only shops with a usable offer count: a better reward rate alone is no reason
+ * to send someone to another shop.
+ */
+export function betterOffersElsewhere(
+  inputs: readonly CardEvaluationInput[],
+  ctx: PurchaseContext,
+  amountPaise: number,
+  merchantIds: readonly string[],
+  valueToBeatPaise: number,
+  pointValuePaiseByCardId: Readonly<Record<string, number>> = {},
+): ShopOffer[] {
+  return merchantIds
+    .filter((merchantId) => merchantId !== ctx.merchantId)
+    .flatMap((merchantId) => {
+      const options = inputs
+        .map((input) => evaluateCard(input, { ...ctx, merchantId }, amountPaise))
+        .filter((rec) => rec.canAfford && rec.offer)
+        .map((rec) => ({ ...rec, merchantId, estimatedValuePaise: estimatedValuePaise(rec, pointValuePaiseByCardId[rec.cardId]) }));
+      return options.length > 0 ? [options.reduce((a, b) => (b.estimatedValuePaise > a.estimatedValuePaise ? b : a))] : [];
+    })
+    .filter((option) => option.estimatedValuePaise > valueToBeatPaise)
+    .sort((a, b) => b.estimatedValuePaise - a.estimatedValuePaise);
 }
 
 export interface SplitAllocation {

@@ -98,7 +98,7 @@ describe('PurchasesService', () => {
     prisma = {
       card: { findMany: jest.fn(), findFirst: jest.fn(), findUniqueOrThrow: jest.fn() },
       category: { findUnique: jest.fn().mockResolvedValue({ id: 'cat-food', name: 'Food Delivery' }) },
-      merchant: { findUnique: jest.fn().mockResolvedValue({ id: 'swiggy', name: 'Swiggy' }) },
+      merchant: { findUnique: jest.fn().mockResolvedValue({ id: 'swiggy', name: 'Swiggy' }), findMany: jest.fn().mockResolvedValue([]) },
       offer: { findUnique: jest.fn(), findUniqueOrThrow: jest.fn() },
       purchase: { create: jest.fn(), findFirst: jest.fn(), findMany: jest.fn(), update: jest.fn(), delete: jest.fn() },
       transaction: { create: jest.fn().mockResolvedValue({ id: 'txn-1' }), deleteMany: jest.fn() },
@@ -337,6 +337,7 @@ describe('PurchasesService', () => {
           { cardId: 'card-1', amountPaise: 30000 },
         ],
         offerId: 'offer-1',
+        orderValuePaise: 72000,
       });
 
       expect(transactions.lockCards).toHaveBeenCalledWith(expect.anything(), ['card-2', 'card-1'], USER_ID);
@@ -434,10 +435,15 @@ describe('PurchasesService', () => {
       });
       prisma.offer.findUnique.mockResolvedValue(offer({ validTo: '2026-01-31' }));
 
-      await expect(service.create({ ...basePurchaseDto, merchantId: 'swiggy', offerId: 'offer-1' })).rejects.toBeInstanceOf(
+      await expect(service.create({ ...basePurchaseDto, merchantId: 'swiggy', offerId: 'offer-1', orderValuePaise: 60000, totalAmountPaise: 48000, legs: [{ cardId: 'card-1', amountPaise: 48000 }] })).rejects.toBeInstanceOf(
         BadRequestException,
       );
       expect(prisma.purchase.create).not.toHaveBeenCalled();
+    });
+
+    it('needs the price before the discount whenever an offer is used', async () => {
+      await expect(service.create({ ...basePurchaseDto, merchantId: 'swiggy', offerId: 'offer-1' })).rejects.toThrow('orderValuePaise');
+      expect(prisma.$transaction).not.toHaveBeenCalled();
     });
 
     it('records an OfferRedemption with the computed discount for an eligible offer', async () => {
@@ -455,7 +461,7 @@ describe('PurchasesService', () => {
         merchant: { name: 'Swiggy' }, category: { name: 'Food Delivery' }, transactions: [], offerRedemption: null,
       });
 
-      await service.create({ ...basePurchaseDto, merchantId: 'swiggy', offerId: 'offer-1' });
+      await service.create({ ...basePurchaseDto, merchantId: 'swiggy', offerId: 'offer-1', orderValuePaise: 60000, totalAmountPaise: 48000, legs: [{ cardId: 'card-1', amountPaise: 48000 }] });
 
       expect(prisma.offerRedemption.create).toHaveBeenCalledWith({ data: { purchaseId: 'purchase-1', offerId: 'offer-1', discountPaise: 12000 } });
     });
@@ -628,6 +634,19 @@ describe('PurchasesService', () => {
       const result = await service.recommend(recommendDto); // orderValue 60000 >= minSpend 50000
       expect(result.recommendations[0].discountPaise).toBe(12000);
       expect(result.recommendations[0].reason).toContain('Rs 120 off');
+    });
+
+    it('looks at other shops of the category only for online purchases', async () => {
+      prisma.card.findMany.mockResolvedValue([card({ id: 'card-1', productId: 'axis' })]);
+      (transactions.buildCardEvaluationInput as jest.Mock).mockResolvedValue({ ...emptyEvalInput('card-1'), offers: [offer()] });
+      prisma.merchant.findMany.mockResolvedValue([{ id: 'swiggy', name: 'Swiggy' }]);
+
+      const result = await service.recommend({ ...recommendDto, merchantId: undefined });
+      expect(result.otherShops).toMatchObject([{ merchantName: 'Swiggy', cardId: 'card-1', payablePaise: 48000 }]);
+      expect(prisma.merchant.findMany.mock.calls[0][0].where.OR).toContainEqual({ defaultCategoryId: 'cat-food' });
+
+      await service.recommend({ ...recommendDto, merchantId: undefined, channel: 'OFFLINE' });
+      expect(prisma.merchant.findMany.mock.calls[1][0].where.OR).not.toContainEqual({ defaultCategoryId: 'cat-food' });
     });
 
     it('suggests a split when no single card can afford the full amount', async () => {
