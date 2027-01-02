@@ -380,6 +380,7 @@ describe('Sessions', () => {
 
   it.each([
     ['true', 401, 'counts each visitor behind the proxy separately'],
+    ['1', 401, 'a number works too'],
     [undefined, 429, 'ignores a made-up visitor address when there is no proxy'],
   ])('with TRUST_PROXY=%s, another address gets %i: %s', async (trust, expected, _why) => {
     if (trust) process.env.TRUST_PROXY = trust;
@@ -410,6 +411,10 @@ describe('Sessions', () => {
       expect([page.status, page.headers.get('cache-control'), await page.text()]).toEqual([200, 'no-cache', '<title>SwipeSmart</title>']);
       expect((await fetch(`${root}/assets/index-abc.js`)).headers.get('cache-control')).toContain('immutable');
       const cards = await fetch(`${root}/api/cards`);
+      for (const { headers } of [page, cards]) {
+        expect(headers.get('content-security-policy')).toContain("default-src 'self'");
+        expect([headers.get('x-frame-options'), headers.get('x-powered-by')]).toEqual(['DENY', null]);
+      }
       expect([cards.status, cards.headers.get('cache-control')]).toEqual([401, 'no-store']);
       expect((await fetch(`${root}/..%2f..%2fpackage.json`)).status).toBeGreaterThanOrEqual(400);
     } finally {

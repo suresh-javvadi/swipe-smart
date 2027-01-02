@@ -1,0 +1,82 @@
+# Tests every push to main, then puts it live: new image, database structure,
+# built-in cards, and last the new version on Google Cloud Run. If a step fails,
+# the old version stays live. Set up once with deploy/cloud-run-setup.sh.
+# Without the GCP_PROJECT_ID variable (when the app runs elsewhere) it only tests.
+#
+# These logs are public: never print the database address or anything from it.
+name: Test and deploy
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: deploy
+env:
+  REGION: asia-southeast1
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build -w packages/rules-engine
+      - run: npx prisma generate
+        working-directory: api
+      - run: npm test -w packages/rules-engine -w api
+
+  deploy:
+    needs: test
+    if: vars.GCP_PROJECT_ID != '' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # Lets Google recognise this workflow, so no Google key is stored in GitHub.
+      id-token: write
+    env:
+      PROJECT: ${{ vars.GCP_PROJECT_ID }}
+      NUMBER: ${{ vars.GCP_PROJECT_NUMBER }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: projects/${{ vars.GCP_PROJECT_NUMBER }}/locations/global/workloadIdentityPools/github/providers/swipe-smart
+          service_account: swipesmart-deploy@${{ vars.GCP_PROJECT_ID }}.iam.gserviceaccount.com
+      - uses: google-github-actions/setup-gcloud@v3
+      - name: Build
+        run: |
+          docker build --target tools -t tools .
+          docker build --target app -t "$REGION-docker.pkg.dev/$PROJECT/swipesmart/app:$GITHUB_SHA" .
+      - name: Upload
+        run: |
+          gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet
+          docker push --quiet "$REGION-docker.pkg.dev/$PROJECT/swipesmart/app:$GITHUB_SHA"
+      # The old version is still live here, so a migration must not break it.
+      - name: Update the database
+        run: |
+          DATABASE_URL=$(gcloud secrets versions access latest --secret database-url --project "$PROJECT")
+          echo "::add-mask::$DATABASE_URL"
+          export DATABASE_URL
+          # An error message can name the server, so hide each part as well.
+          node -e 'const u = new URL(process.env.DATABASE_URL); for (const part of [u.hostname, u.username, u.password]) if (part) console.log("::add-mask::" + part)'
+          docker run --rm -e DATABASE_URL -w /app/api tools sh -c 'npx prisma migrate deploy && npx ts-node prisma/seed.ts'
+      # Always closes sign-up. One copy at most, so that a flood of visits cannot run up a large bill.
+      - name: Put it live
+        run: |
+          ADDRESS="https://swipesmart-$NUMBER.$REGION.run.app"
+          gcloud run deploy swipesmart --project "$PROJECT" --region "$REGION" --quiet \
+            --image "$REGION-docker.pkg.dev/$PROJECT/swipesmart/app:$GITHUB_SHA" \
+            --service-account "swipesmart-app@$PROJECT.iam.gserviceaccount.com" \
+            --allow-unauthenticated --min-instances 0 --max-instances 1 \
+            --cpu 1 --memory 512Mi --cpu-throttling --cpu-boost \
+            --set-secrets DATABASE_URL=database-url:latest \
+            --set-env-vars "CORS_ORIGIN=$ADDRESS,TRUST_PROXY=1,ALLOW_REGISTRATION=false"
+          curl -fsS --retry 5 --retry-all-errors --max-time 60 "$ADDRESS/api/health"
+          echo "Live at $ADDRESS" >> "$GITHUB_STEP_SUMMARY"

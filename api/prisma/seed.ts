@@ -1070,7 +1070,8 @@ export async function seedCatalogue(prisma: PrismaClient): Promise<void> {
         edSignature: edSignature.id,
       });
     },
-    { timeout: 30_000 },
+    // Long, because GitHub runs this far away from the database (several minutes of waiting, not work).
+    { timeout: 600_000 },
   );
 }
 

@@ -14,6 +14,25 @@ export class HideMalformedBodyFilter extends BaseExceptionFilter {
   }
 }
 
+// A new outside font, script or API must be added to the Content-Security-Policy.
+const SECURITY_HEADERS = {
+  'Strict-Transport-Security': 'max-age=31536000',
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'same-origin',
+  'Content-Security-Policy': [
+    "default-src 'self'",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' https://fonts.gstatic.com",
+    "connect-src 'self' https://fonts.googleapis.com https://fonts.gstatic.com",
+    "img-src 'self' data:",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+  ].join('; '),
+};
+
 function serveWebApp(app: NestExpressApplication, dir: string): void {
   const assets = join(dir, 'assets');
   app.useStaticAssets(dir, {
@@ -30,9 +49,16 @@ function serveWebApp(app: NestExpressApplication, dir: string): void {
 export function configureApp(app: INestApplication): void {
   const http = app as NestExpressApplication;
   // Behind the server's own web proxy every request comes from the proxy, so the
-  // login limits would count all visitors as one. Trusts exactly one proxy: only
-  // switch it on where nothing but that proxy can reach this port.
-  if (process.env.TRUST_PROXY === 'true') http.set('trust proxy', 1);
+  // login limits would count all visitors as one. "true" trusts exactly one proxy,
+  // a number that many: too high lets visitors make up an address, so only count
+  // proxies that every request really passes.
+  const proxies = process.env.TRUST_PROXY === 'true' ? 1 : Number(process.env.TRUST_PROXY ?? 0);
+  if (proxies > 0) http.set('trust proxy', proxies);
+  http.disable('x-powered-by');
+  app.use((_req: Request, res: Response, next: NextFunction) => {
+    res.set(SECURITY_HEADERS);
+    next();
+  });
   // The built web app, where no separate web server serves it. Comes before the
   // no-store rule below, which is for the API's answers.
   if (process.env.WEB_DIST) serveWebApp(http, process.env.WEB_DIST);

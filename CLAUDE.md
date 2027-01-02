@@ -788,10 +788,21 @@ At the end of each session, update "Progress" and record any new decision in thi
     reach the API. `ALLOW_REGISTRATION=false` closes sign-up (the default on the server, open in development).
   - Every update runs the migrations and the seed. `update.sh` does that before replacing the app, so a
     failure leaves the old version running. `docker compose up` alone would leave the app stopped.
-  - Caddy sends a Content-Security-Policy: a new outside font, script or API must be added in `deploy/Caddyfile`.
+  - The API sends the Content-Security-Policy (`app.setup.ts`): a new outside font, script or API must be added there.
   - Trial run on this computer passed, including restoring a real backup into it. Not tried: a real server,
     DuckDNS and a Let's Encrypt certificate.
   - Tests: rules-engine 166, api 190, real-PostgreSQL 126.
+- Done (2 Jan 2027): **prepared for Google Cloud Run + Neon**, to use until Oracle has a free Ampere server (not online yet) --
+  - Chosen over Render, which takes about a minute to wake. Same code and `Dockerfile`; only one of the two may be
+    the live app. Steps: `deploy/CLOUD-RUN-SETUP.local.md`, not in git. Both are in Singapore.
+  - `.github/workflows/deploy.yml` tests each push, then updates the database and deploys. It only tests while the
+    `GCP_PROJECT_ID` variable is not set. Migrations must work with the old code, which is still live at that point.
+  - The repository is public, so its Action logs are too: never print the database address or data in them.
+  - The database address is only in Google's Secret Manager. It must be Neon's direct address, not the pooled one.
+  - Don't add regular checks that touch the database: they would keep Neon awake and use up its free hours.
+  - At most one copy of the app runs: it limits the bill, and the login limits are in that copy's memory.
+  - `TRUST_PROXY=1` is an assumption for Cloud Run: check it once live.
+  - Tests: rules-engine 166, api 190, real-PostgreSQL 127.
 - Next: recommendation improvements still open: split payments that maximise rewards, a usage-warning
   tie-break, "better than your next card" in the reason
 - Open questions: none
