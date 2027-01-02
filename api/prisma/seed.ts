@@ -223,6 +223,10 @@ export async function seedCatalogue(prisma: PrismaClient): Promise<void> {
         EaseMyTrip: 'Travel',
         Ixigo: 'Travel',
         Goibibo: 'Travel',
+        KFC: 'Dining',
+        "McDonald's": 'Dining',
+        Rapido: 'Travel',
+        Paytm: 'Mobile Recharge',
       };
       const merchants = Object.fromEntries(
         await Promise.all(

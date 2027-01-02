@@ -5,6 +5,7 @@ export interface SessionInfo {
   user: { email: string } | null;
   csrfToken: string | null;
   ownerSetupPending: boolean;
+  registrationOpen: boolean;
 }
 
 interface AuthState {
@@ -13,10 +14,11 @@ interface AuthState {
   /** Sent back with every write; useless to anyone without the cookie. */
   csrfToken: string | null;
   ownerSetupPending: boolean;
+  registrationOpen: boolean;
   expired: boolean;
 }
 
-const initialState: AuthState = { status: 'loading', email: null, csrfToken: null, ownerSetupPending: false, expired: false };
+const initialState: AuthState = { status: 'loading', email: null, csrfToken: null, ownerSetupPending: false, registrationOpen: true, expired: false };
 
 const authSlice = createSlice({
   name: 'auth',
@@ -29,9 +31,15 @@ const authSlice = createSlice({
       email: payload.user?.email ?? null,
       csrfToken: payload.csrfToken,
       ownerSetupPending: payload.ownerSetupPending,
+      registrationOpen: payload.registrationOpen,
       expired: false,
     }),
-    signedOut: (_state, { payload }: PayloadAction<{ expired: boolean }>): AuthState => ({ ...initialState, status: 'signedOut', expired: payload.expired }),
+    signedOut: (state, { payload }: PayloadAction<{ expired: boolean }>): AuthState => ({
+      ...initialState,
+      status: 'signedOut',
+      registrationOpen: state.registrationOpen,
+      expired: payload.expired,
+    }),
   },
 });
 

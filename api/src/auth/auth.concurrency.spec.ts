@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from '../app.module';
@@ -171,7 +174,7 @@ describe('One-time owner claim', () => {
     expect([res.status, res.body.code]).toEqual([403, 'OWNER_SETUP_PENDING']);
     expect((await new Browser().enter('login', placeholderEmail)).status).toBe(401);
     await expect(auth.resetPassword(placeholderEmail, PASSWORD)).rejects.toThrow('No account');
-    expect((await visitor.send('GET', '/auth/session')).body).toEqual({ user: null, csrfToken: null, ownerSetupPending: true });
+    expect((await visitor.send('GET', '/auth/session')).body).toEqual({ user: null, csrfToken: null, ownerSetupPending: true, registrationOpen: true });
     await expectUnclaimed();
   });
 
@@ -357,6 +360,61 @@ describe('Sessions', () => {
       expect(await attempt({ origin: 'http://evil.test:5173' })).toBe(403);
     } finally {
       delete process.env.ALLOW_LOCAL_NETWORK;
+    }
+  });
+
+  it('refuses new accounts when registration is closed, but still lets people log in', async () => {
+    const { email } = await registered();
+    process.env.ALLOW_REGISTRATION = 'false';
+    try {
+      const refused = newEmail();
+      const res = await new Browser().enter('register', refused);
+      expect([res.status, res.body.code]).toEqual([403, 'REGISTRATION_CLOSED']);
+      expect(await db.user.count({ where: { email: refused } })).toBe(0);
+      expect((await new Browser().send('GET', '/auth/session')).body.registrationOpen).toBe(false);
+      expect(await statusOf(await loggedIn(email))).toBe(200);
+    } finally {
+      delete process.env.ALLOW_REGISTRATION;
+    }
+  });
+
+  it.each([
+    ['true', 401, 'counts each visitor behind the proxy separately'],
+    [undefined, 429, 'ignores a made-up visitor address when there is no proxy'],
+  ])('with TRUST_PROXY=%s, another address gets %i: %s', async (trust, expected, _why) => {
+    if (trust) process.env.TRUST_PROXY = trust;
+    const second = await startApp().finally(() => delete process.env.TRUST_PROXY);
+    try {
+      // The address the proxy adds is the last one; anything before it came from the visitor.
+      const attempt = async (address: string) =>
+        (await new Browser().send('POST', '/auth/login', { email, password: 'wrong password' }, { 'x-forwarded-for': address }, second.base)).status;
+      const email = newEmail();
+      for (let i = 0; i < 10; i++) expect(await attempt(`9.9.9.${i}, 203.0.113.1`)).toBe(401);
+      expect(await attempt('9.9.9.99, 203.0.113.1')).toBe(429);
+      expect(await attempt('203.0.113.2')).toBe(expected);
+    } finally {
+      await second.app.close();
+    }
+  });
+
+  it('serves the web app without hiding the API or keeping its answers', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'web-dist-'));
+    await mkdir(join(dir, 'assets'));
+    await writeFile(join(dir, 'index.html'), '<title>SwipeSmart</title>');
+    await writeFile(join(dir, 'assets', 'index-abc.js'), '1');
+    process.env.WEB_DIST = dir;
+    const second = await startApp().finally(() => delete process.env.WEB_DIST);
+    const root = second.base;
+    try {
+      const page = await fetch(`${root}/`);
+      expect([page.status, page.headers.get('cache-control'), await page.text()]).toEqual([200, 'no-cache', '<title>SwipeSmart</title>']);
+      expect((await fetch(`${root}/assets/index-abc.js`)).headers.get('cache-control')).toContain('immutable');
+      const cards = await fetch(`${root}/api/cards`);
+      expect([cards.status, cards.headers.get('cache-control')]).toEqual([401, 'no-store']);
+      expect((await fetch(`${root}/..%2f..%2fpackage.json`)).status).toBeGreaterThanOrEqual(400);
+    } finally {
+      await second.app.close();
+      await rm(dir, { recursive: true });
     }
   });
 

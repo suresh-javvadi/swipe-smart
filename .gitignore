@@ -9,3 +9,11 @@ coverage/
 api/src/generated/
 .DS_Store
 Thumbs.db
+
+# Server backups and keys
+*.dump
+*.key
+*.pem
+
+# Private notes
+*.local.md

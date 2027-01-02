@@ -1,0 +1,14 @@
+# Only what the image build needs. Above all: no .env files and no database backups.
+**/.env
+**/.env.*
+**/node_modules
+**/dist
+**/coverage
+**/*.log
+**/*.dump
+**/*.key
+**/*.pem
+.git
+api/src/generated
+deploy
+CLAUDE.md

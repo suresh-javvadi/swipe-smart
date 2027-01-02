@@ -12,6 +12,9 @@ export const SESSION_IDLE_MS = 7 * 24 * HOUR;
 const TOUCH_AFTER_MS = HOUR;
 const MIN_CLAIM_SECRET_LENGTH = 32;
 
+/** ALLOW_REGISTRATION=false stops new accounts; existing ones still log in. */
+export const isRegistrationOpen = () => process.env.ALLOW_REGISTRATION !== 'false';
+
 export interface AuthenticatedSession {
   sessionId: string;
   userId: string;
@@ -45,6 +48,7 @@ export class AuthService {
 
   /** Creates a new, empty account and its first session. */
   async register(email: string, password: string, replacedToken: string | null) {
+    if (!isRegistrationOpen()) throw new ForbiddenException({ message: 'New accounts are closed', code: 'REGISTRATION_CLOSED' });
     const passwordHash = await hashPassword(password);
     return this.refusingTakenEmail(() =>
       runLocked(this.prisma, async (tx) => {

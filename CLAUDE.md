@@ -778,6 +778,20 @@ At the end of each session, update "Progress" and record any new decision in thi
     same. It is off by default and not remembered. Both are web only (`Repayment.tsx`), and hidden for past purchases.
   - The purchase form's "today" is now the browser's date; it was UTC, a day behind until 5:30 am in India.
   - Tests: rules-engine 166, api 190, real-PostgreSQL 122.
+- Done (2 Jan 2027): **prepared for an Oracle Always Free server** (not online yet) --
+  - Chosen over Render + Neon because Render's free plan takes about a minute to wake. The server
+    starts empty: built-in products come from the seed, and the owner adds their cards there. Steps are in
+    `deploy/README.md` (creating the Oracle account: `deploy/ORACLE-SETUP.local.md`, not in git); the root `docker-compose.yml` is still only the development database.
+  - One `app` container serves the API and the web build (`WEB_DIST`), behind Caddy, which does `https`.
+    PostgreSQL has no public port, and the app logs in to it as a normal user, not as `postgres`.
+  - `TRUST_PROXY=true` makes login limits count real visitors. Only set it where nothing but the proxy can
+    reach the API. `ALLOW_REGISTRATION=false` closes sign-up (the default on the server, open in development).
+  - Every update runs the migrations and the seed. `update.sh` does that before replacing the app, so a
+    failure leaves the old version running. `docker compose up` alone would leave the app stopped.
+  - Caddy sends a Content-Security-Policy: a new outside font, script or API must be added in `deploy/Caddyfile`.
+  - Trial run on this computer passed, including restoring a real backup into it. Not tried: a real server,
+    DuckDNS and a Let's Encrypt certificate.
+  - Tests: rules-engine 166, api 190, real-PostgreSQL 126.
 - Next: recommendation improvements still open: split payments that maximise rewards, a usage-warning
   tie-break, "better than your next card" in the reason
 - Open questions: none

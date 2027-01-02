@@ -1,0 +1,88 @@
+# SwipeSmart on a server. See README.md in this folder.
+# (The docker-compose.yml one folder up is only the development database.)
+name: swipesmart-prod
+
+x-logs: &logs
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
+services:
+  # The only service the internet can reach. Gets and renews the https certificate itself.
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN:?set it in deploy/.env}
+    ports: ["80:80", "443:443", "443:443/udp"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks: [edge]
+    mem_limit: 128m
+    logging: *logs
+
+  app:
+    build: { context: .., target: app }
+    image: swipesmart-app
+    restart: unless-stopped
+    init: true
+    environment:
+      DATABASE_URL: &db-url postgresql://swipesmart:${SWIPESMART_DB_PASSWORD:?set it in deploy/.env}@db:5432/swipesmart
+      CORS_ORIGIN: https://${DOMAIN}
+      TRUST_PROXY: "true"
+      ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-false}
+    depends_on:
+      db: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
+    networks: [edge, data]
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+    logging: *logs
+
+  # Runs once on every update: changes the database structure, then adds new built-in cards.
+  migrate:
+    build: { context: .., target: tools }
+    image: swipesmart-tools
+    working_dir: /app/api
+    command: ["sh", "-c", "npx prisma migrate deploy && npx ts-node prisma/seed.ts"]
+    environment:
+      DATABASE_URL: *db-url
+    depends_on:
+      db: { condition: service_healthy }
+    networks: [data]
+    logging: *logs
+
+  db:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in deploy/.env}
+      SWIPESMART_DB_PASSWORD: ${SWIPESMART_DB_PASSWORD}
+    volumes:
+      - db-data:/var/lib/postgresql
+      - ./db-init:/docker-entrypoint-initdb.d:ro
+    networks: [data]
+    mem_limit: 768m
+    healthcheck:
+      # Over TCP: the first start runs a temporary server that only listens on a socket.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "swipesmart"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    logging: *logs
+
+networks:
+  # Other projects on this server join "edge" so Caddy can reach them.
+  edge: { name: edge }
+  # No way in or out of the server from here.
+  data: { internal: true }
+
+volumes:
+  db-data:
+  caddy-data:
+  caddy-config:

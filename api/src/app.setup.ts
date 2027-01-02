@@ -1,6 +1,8 @@
 import { type ArgumentsHost, BadRequestException, Catch, type INestApplication, ValidationPipe } from '@nestjs/common';
 import { BaseExceptionFilter, HttpAdapterHost } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import type { NextFunction, Request, Response } from 'express';
+import { join } from 'node:path';
 import { allowedOrigins } from './auth/allowed-origins';
 
 /** A JSON parser's own message quotes the text it failed on, which could be a password or the claim secret. */
@@ -12,8 +14,28 @@ export class HideMalformedBodyFilter extends BaseExceptionFilter {
   }
 }
 
+function serveWebApp(app: NestExpressApplication, dir: string): void {
+  const assets = join(dir, 'assets');
+  app.useStaticAssets(dir, {
+    // Files in assets/ get a new name whenever they change. Everything else
+    // (index.html, the service worker) must be checked each time, or an update
+    // would not reach the browser.
+    setHeaders: (res: Response, path: string) => {
+      res.setHeader('Cache-Control', path.startsWith(assets) ? 'public, max-age=31536000, immutable' : 'no-cache');
+    },
+  });
+}
+
 /** Everything about the HTTP app that main.ts and the tests must share. */
 export function configureApp(app: INestApplication): void {
+  const http = app as NestExpressApplication;
+  // Behind the server's own web proxy every request comes from the proxy, so the
+  // login limits would count all visitors as one. Trusts exactly one proxy: only
+  // switch it on where nothing but that proxy can reach this port.
+  if (process.env.TRUST_PROXY === 'true') http.set('trust proxy', 1);
+  // The built web app, where no separate web server serves it. Comes before the
+  // no-store rule below, which is for the API's answers.
+  if (process.env.WEB_DIST) serveWebApp(http, process.env.WEB_DIST);
   // whitelist + forbidNonWhitelisted: a property no DTO declares (such as a
   // userId) is refused, not ignored.
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true, forbidNonWhitelisted: true }));

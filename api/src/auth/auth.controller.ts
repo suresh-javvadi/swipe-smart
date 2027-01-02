@@ -1,7 +1,7 @@
 import { Body, Controller, Get, HttpCode, Post, Req, Res } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { type AuthenticatedRequest, Public } from './auth.guard';
-import { AuthService } from './auth.service';
+import { AuthService, isRegistrationOpen } from './auth.service';
 import { ClaimOwnerDto, LoginDto, RegisterDto } from './dto/auth.dto';
 import { RateLimiter } from './rate-limiter';
 import { clearSessionCookie, readSessionToken, setSessionCookie } from './session-cookie';
@@ -22,8 +22,8 @@ export class AuthController {
   async session(@Req() req: Request) {
     const token = readSessionToken(req);
     const session = token ? await this.auth.authenticate(token) : null;
-    if (!token || !session) return { user: null, csrfToken: null, ownerSetupPending: await this.auth.isOwnerSetupPending() };
-    return { user: { email: session.email }, csrfToken: csrfTokenFor(token), ownerSetupPending: false };
+    if (!token || !session) return { user: null, csrfToken: null, ownerSetupPending: await this.auth.isOwnerSetupPending(), registrationOpen: isRegistrationOpen() };
+    return { user: { email: session.email }, csrfToken: csrfTokenFor(token), ownerSetupPending: false, registrationOpen: isRegistrationOpen() };
   }
 
   @Public()
@@ -71,6 +71,6 @@ export class AuthController {
 
   private loggedIn(res: Response, { email, token }: { email: string; token: string }) {
     setSessionCookie(res, token);
-    return { user: { email }, csrfToken: csrfTokenFor(token), ownerSetupPending: false };
+    return { user: { email }, csrfToken: csrfTokenFor(token), ownerSetupPending: false, registrationOpen: isRegistrationOpen() };
   }
 }

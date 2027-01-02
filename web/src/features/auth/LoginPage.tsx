@@ -10,7 +10,7 @@ const MIN_PASSWORD = 10;
 
 export function LoginPage() {
   const dispatch = useDispatch<AppDispatch>();
-  const { expired, ownerSetupPending } = useSelector((state: RootState) => state.auth);
+  const { expired, ownerSetupPending, registrationOpen } = useSelector((state: RootState) => state.auth);
 
   // Shown whenever a session ends, after every other screen is gone: forget
   // everything that was loaded for the previous user.
@@ -26,7 +26,7 @@ export function LoginPage() {
           <span className="text-lg font-semibold tracking-tight text-slate-900">SwipeSmart</span>
         </div>
         <Card className="p-5">
-          {ownerSetupPending ? <OwnerSetupNotice onRetry={() => void loadSession(dispatch)} /> : <CredentialsForm expired={expired} />}
+          {ownerSetupPending ? <OwnerSetupNotice onRetry={() => void loadSession(dispatch)} /> : <CredentialsForm expired={expired} registrationOpen={registrationOpen} />}
         </Card>
       </div>
     </main>
@@ -49,7 +49,7 @@ function OwnerSetupNotice({ onRetry }: { onRetry: () => void }) {
   );
 }
 
-function CredentialsForm({ expired }: { expired: boolean }) {
+function CredentialsForm({ expired, registrationOpen }: { expired: boolean; registrationOpen: boolean }) {
   const [creating, setCreating] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -97,9 +97,11 @@ function CredentialsForm({ expired }: { expired: boolean }) {
       <Button type="submit" variant="primary" disabled={isLoading}>
         {isLoading ? 'Please wait...' : creating ? 'Create account' : 'Log in'}
       </Button>
-      <button type="button" onClick={switchMode} className="text-sm font-medium text-emerald-700 hover:underline">
-        {creating ? 'I already have an account' : 'Create an account'}
-      </button>
+      {registrationOpen && (
+        <button type="button" onClick={switchMode} className="text-sm font-medium text-emerald-700 hover:underline">
+          {creating ? 'I already have an account' : 'Create an account'}
+        </button>
+      )}
     </form>
   );
 }
